@@ -50,6 +50,17 @@
 //! - `MM` = minutes (00-59)
 //! - `SS` = seconds (00-59)
 //! - `mmm` = milliseconds (000-999)
+//!
+//! # Untrusted Input
+//!
+//! Parsing never panics, and takes time and memory proportional to the size of
+//! the input. When handling files from untrusted sources, keep in mind that:
+//! - There's no limit on the size of the input, and parsing it can temporarily
+//!   take several times as much memory. Limit the size before reading a file.
+//! - Timestamps aren't checked against each other. A subtitle may end before it
+//!   starts, so use checked or saturating arithmetic to calculate durations.
+//! - Text is returned as is, including any HTML tags and control characters.
+//!   Escape it before displaying it in a web page or terminal.
 
 #![warn(rust_2018_idioms)]
 
