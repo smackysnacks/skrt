@@ -49,7 +49,10 @@ pub(crate) fn parse<O: Ops>(ops: O, srt: &str) -> Result<Srt<'_>> {
     // the last subtitle doesn't have to be followed by a blank line
     while pos < srt.len() {
         let subtitle;
-        (subtitle, pos) = any_subtitle(ops, srt, pos)?;
+        (subtitle, pos) = ops.outlined(
+            #[inline(always)]
+            || any_subtitle(ops, srt, pos),
+        )?;
         subtitles.push(subtitle);
     }
 

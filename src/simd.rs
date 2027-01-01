@@ -99,7 +99,8 @@ impl<S: fearless_simd::Simd> Ops for Simd<S> {
         second.store_slice(&mut line[13..]);
     }
 
-    #[inline(always)]
+    #[cold]
+    #[inline(never)]
     fn outlined<R>(self, f: impl FnOnce() -> R) -> R {
         self.0.vectorize(f)
     }
