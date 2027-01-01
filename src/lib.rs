@@ -1,4 +1,4 @@
-//! A library for parsing and manipulating SubRip Text (SRT) subtitle files.
+//! A library for parsing and manipulating `SubRip` Text (SRT) subtitle files.
 //!
 //! SRT is a simple, widely-supported subtitle format used by media players,
 //! video editors, and streaming platforms. Each subtitle entry consists of:
