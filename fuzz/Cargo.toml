@@ -14,6 +14,13 @@ libfuzzer-sys = "0.4"
 path = ".."
 
 [[bin]]
+name = "compare"
+path = "fuzz_targets/compare.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "parse_srt"
 path = "fuzz_targets/parse_srt.rs"
 test = false

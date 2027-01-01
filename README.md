@@ -140,5 +140,6 @@ Install cargo-fuzz with `cargo +nightly install cargo-fuzz`, then `cd fuzz && ca
 
 The targets are:
 
+- `compare`: checks that parsing and serializing behaves exactly like the much simpler implementation in `tests/reference`
 - `parse_srt`: parses arbitrary input, and checks that anything that parses survives being serialized and parsed again
 - `serialize_srt`: serializes subtitles with arbitrary text, and checks that the output parses back to the same subtitles
