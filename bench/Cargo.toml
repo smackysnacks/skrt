@@ -1,0 +1,19 @@
+[package]
+name = "skrt-bench"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[dev-dependencies]
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+
+[dev-dependencies.skrt]
+path = ".."
+
+[lib]
+path = "lib.rs"
+bench = false
+
+[[bench]]
+name = "srt"
+harness = false

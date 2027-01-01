@@ -129,6 +129,11 @@ blank lines from its text.
 
 ## Development
 
+### Benchmarks
+
+Run the benchmarks with `just bench`. Results are compared against the previous run. To compare against a specific version instead,
+save a baseline there with `just bench --save-baseline before`, then run `just bench --baseline before` on the new version.
+
 ### Fuzz Testing
 
 Install cargo-fuzz with `cargo +nightly install cargo-fuzz`, then `cd fuzz && cargo +nightly fuzz run -j $(grep -c processor /proc/cpuinfo) parse_srt`.

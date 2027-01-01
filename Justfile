@@ -35,6 +35,10 @@ coverage:
     fi
     cargo llvm-cov nextest --workspace
 
+# Run benchmarks, comparing against the previous run
+bench *args:
+    cargo bench --manifest-path bench/Cargo.toml -- "$@"
+
 # Run cargo clippy on workspace
 lint:
     cargo clippy --workspace
