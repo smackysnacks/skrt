@@ -826,11 +826,14 @@ fn is_blank(line: &str) -> bool {
 fn skip_blank_lines(mut s: &str) -> (&str, bool) {
     let mut found_empty = false;
     while !s.is_empty() {
-        let (line, rest) = split_line(s);
-        if !is_blank(line) {
-            break;
-        }
-        found_empty |= line.is_empty();
+        // only look at the start of the line, since most lines aren't blank
+        let end = s.trim_start_matches([' ', '\t']).trim_start_matches('\r');
+        let rest = match end.strip_prefix('\n') {
+            Some(rest) => rest,
+            None if end.is_empty() => end,
+            None => break,
+        };
+        found_empty |= s.starts_with(['\r', '\n']);
         s = rest;
     }
     (s, found_empty)
