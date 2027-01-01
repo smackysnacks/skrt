@@ -10,6 +10,9 @@ criterion = { version = "0.8", default-features = false, features = ["cargo_benc
 [dev-dependencies.skrt]
 path = ".."
 
+[features]
+simd = ["skrt/simd"]
+
 [lib]
 path = "lib.rs"
 bench = false

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- An optional `simd` feature, which makes parsing and serializing even faster by
+  using the best SIMD instructions that the CPU supports. It's disabled by
+  default, so there are still no dependencies unless it's enabled.
 - crates.io `categories` and `keywords` in the package metadata.
 
 ### Changed

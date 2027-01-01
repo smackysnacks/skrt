@@ -24,6 +24,14 @@ Add skrt to your Cargo.toml:
 skrt = "0.1"
 ```
 
+skrt has no dependencies by default. When handling lots of files, enable the `simd` feature to parse and serialize them even faster.
+It uses the best SIMD instructions that the CPU supports, through [fearless_simd](https://crates.io/crates/fearless_simd):
+
+```toml
+[dependencies]
+skrt = { version = "0.1", features = ["simd"] }
+```
+
 ## Usage
 
 ### Parsing an SRT file
@@ -134,11 +142,14 @@ blank lines from its text.
 Run the benchmarks with `just bench`. Results are compared against the previous run. To compare against a specific version instead,
 save a baseline there with `just bench --save-baseline before`, then run `just bench --baseline before` on the new version.
 
+To measure the `simd` feature, run `cargo bench --manifest-path bench/Cargo.toml --features simd`. If your Cargo configuration sets `target-cpu=native`, override it with
+`RUSTFLAGS="-C target-cpu=x86-64"` to measure what users of the library get by default.
+
 ### Fuzz Testing
 
 Install cargo-fuzz with `cargo +nightly install cargo-fuzz`, then `cd fuzz && cargo +nightly fuzz run -j $(grep -c processor /proc/cpuinfo) parse_srt`.
 
-The targets are:
+Add `--features simd` after `run` to test the `simd` feature. The targets are:
 
 - `compare`: checks that parsing and serializing behaves exactly like the much simpler implementation in `tests/reference`
 - `parse_srt`: parses arbitrary input, and checks that anything that parses survives being serialized and parsed again

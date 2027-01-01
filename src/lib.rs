@@ -62,12 +62,23 @@
 //! - Text is returned as is, including any HTML tags and control characters.
 //!   Escape it before displaying it in a web page or terminal.
 
+//!
+//! # Features
+//!
+//! This crate has no dependencies by default. These features are optional:
+//! - `simd`: uses the best SIMD instructions that the CPU supports, through
+//!   [`fearless_simd`](https://docs.rs/fearless_simd). This only makes parsing
+//!   and serializing faster, and is worthwhile when handling lots of files.
+
 #![warn(rust_2018_idioms)]
 
 mod ops;
 mod parse;
+#[cfg(any(test, not(feature = "simd")))]
 mod portable;
 mod serialize;
+#[cfg(feature = "simd")]
+mod simd;
 
 use std::{
     borrow::Cow,
@@ -75,6 +86,24 @@ use std::{
     error::Error,
     fmt::{self, Display},
 };
+
+/// Evaluates an expression with the fastest available [`ops::Ops`].
+#[cfg(feature = "simd")]
+macro_rules! with_ops {
+    ($ops:ident => $result:expr) => {
+        fearless_simd::dispatch!(fearless_simd::Level::new(), level => {
+            let $ops = simd::Simd(level);
+            $result
+        })
+    };
+}
+#[cfg(not(feature = "simd"))]
+macro_rules! with_ops {
+    ($ops:ident => $result:expr) => {{
+        let $ops = portable::Portable;
+        $result
+    }};
+}
 
 /// Error type for SRT parsing and manipulation operations.
 ///
@@ -604,7 +633,7 @@ impl<'a> Srt<'a> {
     /// assert_eq!(1, srt.subtitles().len());
     /// ```
     pub fn try_parse(srt: &str) -> Result<Srt<'_>> {
-        parse::parse(portable::Portable, srt)
+        with_ops!(ops => parse::parse(ops, srt))
     }
 
     /// Reassigns sequence numbers starting from 1.
@@ -662,7 +691,7 @@ impl<'a> Srt<'a> {
     /// ```
     #[must_use]
     pub fn serialize(&self) -> String {
-        serialize::serialize(portable::Portable, &self.subtitles)
+        with_ops!(ops => serialize::serialize(ops, &self.subtitles))
     }
 }
 

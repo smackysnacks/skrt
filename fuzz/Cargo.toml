@@ -13,6 +13,9 @@ libfuzzer-sys = "0.4"
 [dependencies.skrt]
 path = ".."
 
+[features]
+simd = ["skrt/simd"]
+
 [[bin]]
 name = "compare"
 path = "fuzz_targets/compare.rs"
