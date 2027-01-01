@@ -55,7 +55,8 @@ fn check(input: &str) -> Result<(), String> {
 /// removed from text when it's serialized.
 fn contents(srt: &Srt<'_>) -> Vec<(usize, Timestamp, Timestamp, Vec<String>)> {
     let lines = |text: &str| {
-        let lines = text.lines().filter(|line| !line.trim().is_empty());
+        let lines = text.split('\n').map(|line| line.trim_end_matches('\r'));
+        let lines = lines.filter(|line| !line.trim_matches([' ', '\t']).is_empty());
         lines.map(str::to_owned).collect()
     };
     srt.iter()

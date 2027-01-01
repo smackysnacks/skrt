@@ -80,6 +80,48 @@ fn parses_like_the_reference() {
     assert!(valid > 5_000, "only {valid} inputs were valid");
 }
 
+/// Subtitles that are valid, whatever they're next to.
+#[rustfmt::skip]
+const SUBTITLES: &[&str] = &[
+    "1\n00:00:00,000 --> 00:00:01,000\nAn ordinary subtitle\n\n",
+    "23\n00:00:00,000 --> 00:00:01,000\nAnother one,\nwhich has two lines\n\n",
+    "456\r\n00:00:00,000 --> 00:00:01,000\r\nWith different line endings\r\n\r\n",
+    "1\n00:00:00,000 --> 00:00:01,000\nWithout a blank line after it\n",
+    "29\n00:00:00,000 --> 00:00:01,000\nNeither has this\n",
+    "384\n00:00:00,000 --> 00:00:01,000\nOr this\n",
+    "7890\n00:00:00,000 --> 00:00:01,000\n\n",
+    "1\n0:00:00.5 --> 00:00:01,25\nWith unusual timestamps\n\n",
+    "1\n00:00:00,000 --> 00:00:01,000\nWith an arrow -> in the text\n\n",
+    "1\n00:00:00,000 --> 00:00:01,000\n \n \n \n \n \nWith blank lines\n \n \n \n\n \n",
+    "1\n00:00:00,000 --> 00:00:01,000\nWith an empty line\n\nin the text\n\n",
+];
+
+/// The library looks for the ends of subtitles in batches, so this needs inputs
+/// that are long enough for lots of them. If it misses one, that only makes a
+/// difference for subtitles without a blank line after them.
+#[test]
+fn parses_long_input_like_the_reference() {
+    let mut random = random();
+    for i in 0..400 {
+        // the last one causes everything to be parsed in another way
+        let kinds = SUBTITLES.len() - usize::from(i % 10 > 0);
+        let mut input = String::new();
+        for _ in 0..random(1_000) {
+            let kinds = if random(4) > 0 { 6 } else { kinds };
+            input.push_str(SUBTITLES[random(kinds)]);
+        }
+        let parsed = Srt::try_parse(&input).unwrap();
+        let fields = parsed
+            .iter()
+            .map(|s| (s.seq(), s.start(), s.end(), s.text()));
+        assert!(
+            reference::parse(&input).unwrap().into_iter().eq(fields),
+            "{input:?}"
+        );
+        assert_eq!(reference::serialize(&parsed), parsed.serialize());
+    }
+}
+
 #[test]
 fn serializes_like_the_reference() {
     let mut random = random();
