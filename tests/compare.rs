@@ -90,6 +90,8 @@ const SUBTITLES: &[&str] = &[
     "29\n00:00:00,000 --> 00:00:01,000\nNeither has this\n",
     "384\n00:00:00,000 --> 00:00:01,000\nOr this\n",
     "7890\n00:00:00,000 --> 00:00:01,000\n\n",
+    "12345\n00:00:00,000 --> 00:00:01,000\nWith a large number\n\n",
+    "678901\n00:00:00,000 --> 00:00:01,000\nWith an even larger one\n\n",
     "1\n0:00:00.5 --> 00:00:01,25\nWith unusual timestamps\n\n",
     "1\n00:00:00,000 --> 00:00:01,000\nWith an arrow -> in the text\n\n",
     "1\n00:00:00,000 --> 00:00:01,000\n \n \n \n \n \nWith blank lines\n \n \n \n\n \n",
@@ -110,15 +112,24 @@ fn parses_long_input_like_the_reference() {
             let kinds = if random(4) > 0 { 6 } else { kinds };
             input.push_str(SUBTITLES[random(kinds)]);
         }
-        let parsed = Srt::try_parse(&input).unwrap();
-        let fields = parsed
-            .iter()
-            .map(|s| (s.seq(), s.start(), s.end(), s.text()));
+        if i % 10 == 1 {
+            input.push_str("\n\n2\n00:00:00,000 -> 00:00:01,000\nA malformed one");
+        }
+
+        let parsed = Srt::try_parse(&input);
+        let fields = parsed.as_ref().map(|srt| {
+            let fields = srt.iter().map(|s| (s.seq(), s.start(), s.end(), s.text()));
+            fields.collect::<Vec<_>>()
+        });
+        assert_eq!(i % 10 == 1, parsed.is_err(), "{input:?}");
+        // printing all of it would take very long
         assert!(
-            reference::parse(&input).unwrap().into_iter().eq(fields),
+            reference::parse(&input) == fields.map_err(Clone::clone),
             "{input:?}"
         );
-        assert_eq!(reference::serialize(&parsed), parsed.serialize());
+        if let Ok(srt) = parsed {
+            assert_eq!(reference::serialize(&srt), srt.serialize());
+        }
     }
 }
 

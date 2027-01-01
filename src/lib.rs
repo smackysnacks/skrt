@@ -957,6 +957,28 @@ mod tests {
     }
 
     #[test]
+    fn parse_sequence_numbers_of_every_length() {
+        // how they're parsed depends on how many digits there are, and on whether the
+        // subtitle is long enough
+        for digits in [
+            "12345678901234567890",
+            "98765432109876543210",
+            "00000000000000000001",
+        ] {
+            for len in 1..=digits.len() {
+                let text = "Hello".repeat(10);
+                let data = format!(
+                    "{}\n00:00:00,000 --> 00:00:01,000\n{text}\n\n",
+                    &digits[..len]
+                );
+                let seq = digits[..len].parse().ok();
+                let parsed = Srt::try_parse(&data).ok().map(|srt| srt.subtitles[0].seq);
+                assert_eq!(seq, parsed, "{data:?}");
+            }
+        }
+    }
+
+    #[test]
     fn parse_error_position_is_accurate() {
         let data = "1\n00:00:00,000 --> 00:XX:01,000\nHello\n\n";
         let err = Srt::try_parse(data).unwrap_err();
@@ -1013,7 +1035,10 @@ mod tests {
         let reparsed = Srt::try_parse(&serialized).unwrap();
         assert_eq!(srt.subtitles.len(), reparsed.subtitles.len());
         for (before, after) in srt.iter().zip(&reparsed) {
-            if !before.text.replace('\r', "").contains("\n\n") {
+            if before.text.replace('\r', "").contains("\n\n") {
+                let lines = before.text.lines().filter(|l| !l.trim().is_empty());
+                assert_eq!(lines.collect::<Vec<_>>().join("\n"), after.text);
+            } else {
                 assert_eq!(before, after);
             }
         }
