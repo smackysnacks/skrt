@@ -130,3 +130,8 @@ they would otherwise end the subtitle early.
 ### Fuzz Testing
 
 Install cargo-fuzz with `cargo +nightly install cargo-fuzz`, then `cd fuzz && cargo +nightly fuzz run -j $(grep -c processor /proc/cpuinfo) parse_srt`.
+
+The targets are:
+
+- `parse_srt`: parses arbitrary input, and checks that anything that parses survives being serialized and parsed again
+- `serialize_srt`: serializes subtitles with arbitrary text, and checks that the output parses back to the same subtitles

@@ -19,3 +19,10 @@ path = "fuzz_targets/parse_srt.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "serialize_srt"
+path = "fuzz_targets/serialize_srt.rs"
+test = false
+doc = false
+bench = false
