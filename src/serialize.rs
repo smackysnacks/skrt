@@ -8,8 +8,7 @@ use crate::{
 
 #[inline(always)]
 pub(crate) fn serialize<O: Ops>(ops: O, subtitles: &[Subtitle<'_>]) -> String {
-    let capacity = subtitles.iter().map(|s| s.text.len() + 40).sum();
-    let mut out = String::with_capacity(capacity);
+    let mut out = with_estimated_capacity(subtitles);
     let mut header = Header::new();
 
     for subtitle in subtitles {
@@ -31,6 +30,20 @@ pub(crate) fn serialize<O: Ops>(ops: O, subtitles: &[Subtitle<'_>]) -> String {
         out.push_str("\n\n");
     }
 
+    out
+}
+
+/// Returns an empty string that usually has enough room for all subtitles.
+///
+/// The estimate is far too high if there are lots of blank lines to remove, so it
+/// isn't a reason to fail if there's not enough memory for it.
+#[inline(never)]
+fn with_estimated_capacity(subtitles: &[Subtitle<'_>]) -> String {
+    let capacity = subtitles
+        .iter()
+        .fold(0_usize, |n, s| n.saturating_add(s.text.len() + 40));
+    let mut out = String::new();
+    let _ = out.try_reserve(capacity);
     out
 }
 
