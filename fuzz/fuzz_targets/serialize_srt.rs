@@ -23,14 +23,16 @@ fuzz_target!(|texts: Vec<&str>| {
         assert_eq!(original.end(), parsed.end());
 
         // only blank lines and line endings may differ
-        let lines = |text: &str| -> Vec<String> {
-            text.split('\n')
-                .map(|line| line.trim_end_matches('\r').to_owned())
-                .filter(|line| !line.trim_matches([' ', '\t']).is_empty())
-                .collect()
-        };
-        assert_eq!(lines(original.text()), lines(parsed.text()));
+        assert_eq!(text_lines(original.text()), text_lines(parsed.text()));
     }
 
     assert_eq!(serialized, parsed.serialize());
 });
+
+/// Returns the lines of `text` that aren't blank, without their line endings.
+fn text_lines(text: &str) -> Vec<&str> {
+    text.split('\n')
+        .map(|line| line.trim_end_matches('\r'))
+        .filter(|line| !line.trim_matches([' ', '\t']).is_empty())
+        .collect()
+}
