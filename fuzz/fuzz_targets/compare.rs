@@ -9,11 +9,7 @@ use skrt::{Srt, Timestamp};
 // The optimized implementation must do exactly what the simple one does.
 fuzz_target!(|data: &str| {
     let parsed = Srt::try_parse(data);
-    let fields = parsed.as_ref().map(|srt| {
-        let fields = srt.iter().map(|s| (s.seq(), s.start(), s.end(), s.text()));
-        fields.collect::<Vec<_>>()
-    });
-    assert_eq!(reference::parse(data), fields.map_err(Clone::clone));
+    assert_eq!(reference::parse(data), reference::fields(&parsed));
 
     // also serialize the input as text, since parsed text rarely has to be changed
     let mut srt = parsed.unwrap_or_default();

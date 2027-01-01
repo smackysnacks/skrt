@@ -59,6 +59,13 @@ pub fn parse(mut srt: &str) -> Result<Vec<Subtitle<'_>>> {
     Ok(subtitles)
 }
 
+/// Converts what the library returned into what [`parse`] returns.
+pub fn fields<'a>(parsed: &'a Result<Srt<'_>>) -> Result<Vec<Subtitle<'a>>> {
+    let srt = parsed.as_ref().map_err(Clone::clone)?;
+    let fields = srt.iter().map(|s| (s.seq(), s.start(), s.end(), s.text()));
+    Ok(fields.collect())
+}
+
 pub fn serialize(srt: &Srt<'_>) -> String {
     let mut s = String::new();
 

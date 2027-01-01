@@ -65,14 +65,10 @@ fn parses_like_the_reference() {
     for _ in 0..30_000 {
         let input = random_input(&mut random);
         let parsed = Srt::try_parse(&input);
-        let parsed = parsed.as_ref().map(|srt| {
-            let fields = srt.iter().map(|s| (s.seq(), s.start(), s.end(), s.text()));
-            fields.collect::<Vec<_>>()
-        });
         valid += usize::from(parsed.is_ok());
         assert_eq!(
             reference::parse(&input),
-            parsed.map_err(Clone::clone),
+            reference::fields(&parsed),
             "{input:?}"
         );
     }
@@ -117,14 +113,10 @@ fn parses_long_input_like_the_reference() {
         }
 
         let parsed = Srt::try_parse(&input);
-        let fields = parsed.as_ref().map(|srt| {
-            let fields = srt.iter().map(|s| (s.seq(), s.start(), s.end(), s.text()));
-            fields.collect::<Vec<_>>()
-        });
         assert_eq!(i % 10 == 1, parsed.is_err(), "{input:?}");
         // printing all of it would take very long
         assert!(
-            reference::parse(&input) == fields.map_err(Clone::clone),
+            reference::parse(&input) == reference::fields(&parsed),
             "{input:?}"
         );
         if let Ok(srt) = parsed {

@@ -29,11 +29,7 @@ fn decode(bytes: &[u8]) -> String {
 /// Checks a single sample, returning a description of the problem if there is one.
 fn check(input: &str) -> Result<(), String> {
     let parsed = Srt::try_parse(input);
-    let fields = parsed.as_ref().map(|srt| {
-        let fields = srt.iter().map(|s| (s.seq(), s.start(), s.end(), s.text()));
-        fields.collect::<Vec<_>>()
-    });
-    let (actual, expected) = (fields.map_err(Clone::clone), reference::parse(input));
+    let (actual, expected) = (reference::fields(&parsed), reference::parse(input));
     if actual != expected {
         return Err(format!(
             "parsed differently than by the reference\n  expected: {expected:?}\n  actual: {actual:?}"
