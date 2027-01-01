@@ -269,6 +269,7 @@ fn push_without_blank_lines<O: Ops>(ops: O, out: &mut String, text: &str) {
         let end = searched + found;
         searched = end + 1;
         let next = skip_blank_lines(b, end + 1);
+        // the next line can only be blank after an LF, not after the start of a `->`
         if b[end] == b'\n' && next > end + 1 {
             push_lines(&text[start..end]);
             (start, searched) = (next, next);

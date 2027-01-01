@@ -133,7 +133,7 @@ This crate handles common real-world variations:
   fraction, so `00:00:01,5` is one and a half seconds.
 
 Blank lines end a subtitle only if another subtitle or the end of the file follows. Otherwise they're kept as part of the text,
-except that empty lines between the timestamps and the text are skipped.
+except that the ones between the timestamps and the text are skipped if any of them are empty.
 
 After a blank line, anything that resembles another subtitle is taken for one, so that it results in an error if it's malformed.
 That's the case if one of the next two lines starts with a digit and contains `->`, or if the next line is a number and the one
@@ -142,7 +142,7 @@ its sequence number and timestamps are valid.
 
 Not every program accepts empty lines within a subtitle's text. If there are any, or anything else would end the subtitle early,
 `serialize` removes all blank lines from its text. If the text contains the sequence number and timestamps of another subtitle,
-`serialize` also adds a space before the number, so that they aren't taken for one.
+`serialize` also adds a space before the number, so that they aren't taken for one. Blank lines at the end of text are always removed.
 
 ## Development
 

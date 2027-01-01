@@ -617,8 +617,8 @@ impl<'a> Srt<'a> {
     ///   or fewer than three digits after it
     ///
     /// Blank lines end a subtitle only if another subtitle or the end of the
-    /// input follows. Otherwise they're kept as part of the text, except that
-    /// empty lines between the timestamps and the text are skipped.
+    /// input follows. Otherwise they're kept as part of the text, except that the
+    /// ones between the timestamps and the text are skipped if any are empty.
     ///
     /// After a blank line, anything that resembles another subtitle is taken for
     /// one, so that it results in an error if it's malformed. That's the case if:
@@ -685,7 +685,8 @@ impl<'a> Srt<'a> {
     ///
     /// The output uses LF line endings, except that the ones within a subtitle's
     /// text are usually kept as they are. Each subtitle block is separated by a
-    /// blank line.
+    /// blank line. Any blank lines and line endings at the end of a subtitle's text
+    /// are removed.
     ///
     /// SRT has no way to represent some text, and not every program accepts
     /// empty lines within it. If a subtitle's text contains any, or anything else

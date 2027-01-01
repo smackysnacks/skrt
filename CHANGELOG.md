@@ -58,7 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failed with `InvalidSequenceNumber`.
 - `Srt::serialize` removes blank lines from a subtitle's text when any of them
   is empty, or when anything would end the subtitle early, which previously
-  produced files that `Srt::try_parse` rejected.
+  produced files that `Srt::try_parse` rejected. It always removes the ones at
+  the end.
 
 ## [0.1.1] - 2026-01-20
 
