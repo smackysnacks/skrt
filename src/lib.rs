@@ -74,10 +74,10 @@
 
 mod ops;
 mod parse;
-#[cfg(any(test, not(feature = "simd")))]
 mod portable;
 mod serialize;
-#[cfg(feature = "simd")]
+// this combines bytes into larger numbers in a way that assumes their order
+#[cfg(all(feature = "simd", target_endian = "little"))]
 mod simd;
 
 use std::{
@@ -87,22 +87,24 @@ use std::{
     fmt::{self, Display},
 };
 
-/// Evaluates an expression with the fastest available [`ops::Ops`].
-#[cfg(feature = "simd")]
-macro_rules! with_ops {
+/// Returns the result of an expression from the current function, evaluated with
+/// the fastest available [`ops::Ops`].
+macro_rules! return_with_ops {
     ($ops:ident => $result:expr) => {
-        fearless_simd::dispatch!(fearless_simd::Level::new(), level => {
-            let $ops = simd::Simd(level);
-            $result
-        })
-    };
-}
-#[cfg(not(feature = "simd"))]
-macro_rules! with_ops {
-    ($ops:ident => $result:expr) => {{
+        #[cfg(all(feature = "simd", target_endian = "little"))]
+        {
+            let level = fearless_simd::Level::new();
+            // without any SIMD instructions, the portable operations are faster
+            if !level.is_fallback() {
+                return fearless_simd::dispatch!(level, level => {
+                    let $ops = simd::Simd(level);
+                    $result
+                });
+            }
+        }
         let $ops = portable::Portable;
-        $result
-    }};
+        return $result;
+    };
 }
 
 /// Error type for SRT parsing and manipulation operations.
@@ -633,7 +635,7 @@ impl<'a> Srt<'a> {
     /// assert_eq!(1, srt.subtitles().len());
     /// ```
     pub fn try_parse(srt: &str) -> Result<Srt<'_>> {
-        with_ops!(ops => parse::parse(ops, srt))
+        return_with_ops!(ops => parse::parse(ops, srt));
     }
 
     /// Reassigns sequence numbers starting from 1.
@@ -691,7 +693,7 @@ impl<'a> Srt<'a> {
     /// ```
     #[must_use]
     pub fn serialize(&self) -> String {
-        with_ops!(ops => serialize::serialize(ops, &self.subtitles))
+        return_with_ops!(ops => serialize::serialize(ops, &self.subtitles));
     }
 }
 
