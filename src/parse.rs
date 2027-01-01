@@ -284,7 +284,12 @@ fn any_subtitle<O: Ops>(ops: O, original: &str, pos: usize) -> Result<(Subtitle<
 
     // sequence number
     let (seq, len) = parse_seq(srt.as_bytes())
-        .filter(|&(_, len)| srt[len..].starts_with([' ', '\t', '\r', '\n']))
+        .filter(|&(_, len)| {
+            matches!(
+                srt.as_bytes().get(len),
+                None | Some(b' ' | b'\t' | b'\r' | b'\n')
+            )
+        })
         .ok_or(SrtError::InvalidSequenceNumber { position: pos(srt) })?;
     srt = &srt[len..];
     let discard = newline_discard(srt, pos(srt))?;

@@ -926,6 +926,9 @@ mod tests {
 
     #[test]
     fn parse_error_eof_only_if_incomplete() {
+        for data in ["1", "\u{feff}\n123", "1 ", "1\r", "1\n"] {
+            assert_eq!(Err(SrtError::UnexpectedEof), Srt::try_parse(data));
+        }
         let complete = "00:00:00,0";
         for len in 0..complete.len() {
             let data = format!("1\n00:00:00,000 --> {}", &complete[..len]);
@@ -937,6 +940,10 @@ mod tests {
         }
 
         // nothing that could follow these would make them valid
+        for data in ["99999999999999999999", "1a", "a"] {
+            let expected = Err(SrtError::InvalidSequenceNumber { position: 0 });
+            assert_eq!(expected, Srt::try_parse(data), "{data:?}");
+        }
         for end in ["0:00:60,0\nA", "0:60", "00:00\n", "00:00:00;", "x"] {
             let data = format!("1\n00:00:00,000 --> {end}");
             let expected = Err(SrtError::InvalidTimestamp { position: 19 });

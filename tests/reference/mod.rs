@@ -19,10 +19,10 @@ pub fn parse(mut srt: &str) -> Result<Vec<Subtitle<'_>>> {
     (srt, _) = skip_blank_lines(strip_prefix_bom(srt));
     while !srt.is_empty() {
         // sequence number
-        let end = srt
-            .find(|c: char| !c.is_ascii_digit())
-            .filter(|&end| srt[end..].starts_with([' ', '\t', '\r', '\n']))
-            .ok_or(SrtError::InvalidSequenceNumber { position: pos(srt) })?;
+        let end = srt.find(|c: char| !c.is_ascii_digit()).unwrap_or(srt.len());
+        if !srt[end..].is_empty() && !srt[end..].starts_with([' ', '\t', '\r', '\n']) {
+            return Err(SrtError::InvalidSequenceNumber { position: pos(srt) });
+        }
         let seq = srt[..end]
             .parse()
             .map_err(|_| SrtError::InvalidSequenceNumber { position: pos(srt) })?;
