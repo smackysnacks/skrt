@@ -3,7 +3,8 @@
 use crate::{
     Subtitle,
     ops::Ops,
-    parse::{find_text, is_blank, skip_blank_lines, trim_cr},
+    parse::{find_text, is_blank, is_header, skip_blank_lines, trim_cr},
+    portable::is_possible_end,
 };
 
 #[inline(always)]
@@ -17,7 +18,7 @@ pub(crate) fn serialize<O: Ops>(ops: O, subtitles: &[Subtitle<'_>]) -> String {
         ops.write_times(times, subtitle.start, subtitle.end);
         header.push_to(&mut out);
 
-        if has_no_blank_lines(ops, subtitle.text.as_bytes()) {
+        if is_common(ops, subtitle.text.as_bytes()) {
             push_common(&mut out, &subtitle.text);
         } else {
             ops.outlined(
@@ -148,16 +149,17 @@ fn push_common(out: &mut String, text: &str) {
     }
 }
 
-/// Returns whether none of the lines in `text` can be blank.
+/// Returns whether none of the lines in `text` can be blank, or end the subtitle
+/// in any other way.
 #[inline(always)]
-fn has_no_blank_lines<O: Ops>(ops: O, text: &[u8]) -> bool {
+fn is_common<O: Ops>(ops: O, text: &[u8]) -> bool {
     matches!((text.first(), text.last()), (Some(b'!'..), Some(b' '..)))
         && find_possible_end(ops, text).is_none()
 }
 
-/// Finds the first LF that's followed by a space or control character.
+/// Finds the first LF that's followed by a space or control character, or `->`.
 ///
-/// Only there may the next line be blank.
+/// Only after the former may the next line be blank.
 #[inline(always)]
 fn find_possible_end<O: Ops>(ops: O, b: &[u8]) -> Option<usize> {
     let position = |base: usize, ends: u64| {
@@ -189,20 +191,56 @@ fn find_possible_end<O: Ops>(ops: O, b: &[u8]) -> Option<usize> {
             || position(b.len() - 17, ops.possible_ends_16(last)),
         );
     }
-    b.windows(2).position(|w| w[0] == b'\n' && w[1] <= b' ')
+    b.windows(2).position(|w| is_possible_end(w[0], w[1]))
 }
 
-/// Appends subtitle text to `out`, removing all blank lines if any of them would
-/// end the subtitle early.
+/// Appends subtitle text to `out`.
+///
+/// If it contains any empty lines, or anything that would end the subtitle early,
+/// this removes all blank lines, and adds a space before each sequence number that
+/// would still start another subtitle.
 #[inline(always)]
 fn push_text<O: Ops>(ops: O, out: &mut String, text: &str) {
     let b = text.as_bytes();
-    let found = find_text(ops, b);
-    if found.next == text.len() {
-        out.push_str(&text[found.start..found.end]);
-        return;
+    if !has_empty_line(ops, b) {
+        let found = find_text(ops, b);
+        if found.next == text.len() {
+            out.push_str(&text[found.start..found.end]);
+            return;
+        }
     }
 
+    let start = out.len();
+    push_without_blank_lines(ops, out, text);
+    if text.contains("->") {
+        let text = out.split_off(start);
+        push_without_headers(out, &text);
+    }
+}
+
+/// Returns whether any line of `text` is empty, not counting what's after the last
+/// LF.
+#[inline(always)]
+fn has_empty_line<O: Ops>(ops: O, text: &[u8]) -> bool {
+    // always the start of a line, or within a line that isn't empty
+    let mut pos = 0;
+    loop {
+        let crs = text[pos..].iter().take_while(|&&b| b == b'\r').count();
+        let is_start = pos == 0 || text[pos - 1] == b'\n';
+        if is_start && text.get(pos + crs) == Some(&b'\n') {
+            return true;
+        }
+        pos += crs;
+        match find_possible_end(ops, &text[pos..]) {
+            Some(found) => pos += found + 1,
+            None => return false,
+        }
+    }
+}
+
+#[inline(always)]
+fn push_without_blank_lines<O: Ops>(ops: O, out: &mut String, text: &str) {
+    let b = text.as_bytes();
     let mut separator = "";
     let mut push_lines = |lines: &str| {
         out.push_str(separator);
@@ -231,9 +269,30 @@ fn push_text<O: Ops>(ops: O, out: &mut String, text: &str) {
         let end = searched + found;
         searched = end + 1;
         let next = skip_blank_lines(b, end + 1);
-        if next > end + 1 {
+        if b[end] == b'\n' && next > end + 1 {
             push_lines(&text[start..end]);
             (start, searched) = (next, next);
         }
+    }
+}
+
+/// Appends text without any blank lines, adding a space before each sequence
+/// number that would start another subtitle.
+///
+/// That's the smallest change that prevents it, and there's no way to escape text.
+#[cold]
+fn push_without_headers(out: &mut String, text: &str) {
+    let mut lines = text.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
+        let without_lf = |line: &str| line.trim_end_matches('\n').len();
+        if let Some(next) = lines.peek()
+            && is_header(
+                &line.as_bytes()[..without_lf(line)],
+                &next.as_bytes()[..without_lf(next)],
+            )
+        {
+            out.push(' ');
+        }
+        out.push_str(line);
     }
 }

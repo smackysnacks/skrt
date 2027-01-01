@@ -44,12 +44,15 @@
 //! - Trailing whitespace after timestamps
 //! - Extra blank lines around subtitles, and separators containing whitespace
 //! - Files that don't end with a blank line
+//! - Blank lines within a subtitle's text, and missing ones between subtitles
 //!
 //! Timestamps follow the format `HH:MM:SS,mmm` where:
-//! - `HH` = hours (00-99)
+//! - `HH` = hours (00-99), optionally with a single digit
 //! - `MM` = minutes (00-59)
 //! - `SS` = seconds (00-59)
-//! - `mmm` = milliseconds (000-999)
+//! - `mmm` = milliseconds (000-999), optionally with fewer digits. They're a
+//!   decimal fraction, so `,5` is half a second. A period may precede them
+//!   instead of a comma.
 //!
 //! # Untrusted Input
 //!
@@ -147,9 +150,10 @@ pub enum SrtError {
 
     /// Timestamp format is invalid.
     ///
-    /// Timestamps must follow the format `HH:MM:SS,mmm`. This error is
-    /// returned for malformed timestamps, invalid digit ranges (e.g.,
-    /// minutes > 59), or incorrect separators.
+    /// Timestamps must follow the format `HH:MM:SS,mmm`, or one of the
+    /// [variations](crate#format-details) of it. This error is returned for
+    /// malformed timestamps, invalid digit ranges (e.g., minutes > 59), or
+    /// incorrect separators.
     InvalidTimestamp {
         /// Byte offset where the invalid timestamp begins.
         position: usize,
@@ -608,11 +612,15 @@ impl<'a> Srt<'a> {
     /// - Separator lines containing spaces or tabs
     /// - Subtitles without any text
     /// - Missing final blank line
+    /// - Timestamps with a single digit for hours, a period instead of a comma,
+    ///   or fewer than three digits after it
     ///
-    /// An empty line ends a subtitle, except that empty lines between the
-    /// timestamps and the text are skipped. A line containing only spaces or
-    /// tabs is kept as part of the text, unless it's followed by another
-    /// subtitle or the end of the input.
+    /// Blank lines end a subtitle only if another subtitle or the end of the
+    /// input follows. Otherwise they're kept as part of the text, except that
+    /// empty lines between the timestamps and the text are skipped.
+    ///
+    /// Another subtitle also ends the previous one without a blank line between
+    /// them, as long as its sequence number and timestamps are valid.
     ///
     /// # Errors
     ///
@@ -670,9 +678,11 @@ impl<'a> Srt<'a> {
     /// The output uses LF line endings. Each subtitle block is separated
     /// by a blank line.
     ///
-    /// SRT has no way to represent blank lines within a subtitle's text. If any
-    /// of them would end the subtitle early, all blank lines are removed from
-    /// its text.
+    /// SRT has no way to represent some text, and not every program accepts
+    /// empty lines within it. If a subtitle's text contains any, or a blank line
+    /// that would end it early, all blank lines are removed from it. If the text
+    /// contains the sequence number and timestamps of another subtitle, a space
+    /// is added before the number to keep them from being taken for one.
     ///
     /// # Example
     ///
@@ -824,9 +834,56 @@ mod tests {
 
     #[test]
     fn parse_error_invalid_timestamp_format() {
-        let data = "1\n0:00:00,000 --> 00:00:01,000\nHello\n\n";
-        let err = Srt::try_parse(data).unwrap_err();
-        assert!(matches!(err, SrtError::InvalidTimestamp { .. }));
+        for time in [
+            ":00:00,000",
+            "000:00:00,000",
+            "00:0:00,000",
+            "00:00:0,000",
+            "00:00:00:000",
+            "00:00:00,",
+            "00:00:00",
+            "00:00,000",
+            "-0:00:00,000",
+        ] {
+            let data = format!("1\n{time} --> 00:00:01,000\nHello\n\n");
+            assert_eq!(
+                Err(SrtError::InvalidTimestamp { position: 2 }),
+                Srt::try_parse(&data),
+                "{time}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_timestamp_variations() {
+        for (time, millis) in [
+            ("00:00:01,5", 1_500),
+            ("00:00:01,05", 1_050),
+            ("00:00:01,50", 1_500),
+            ("00:00:01.500", 1_500),
+            ("0:00:01,500", 1_500),
+            ("9:59:59.9", 35_999_900),
+            ("99:59:59.999", 359_999_999),
+        ] {
+            for data in [
+                format!("1\n{time} --> 00:00:00,000\nA"),
+                format!("1\n00:00:00,000 --> {time}\nA"),
+                format!("1\n{time} --> {time}"),
+            ] {
+                let srt = Srt::try_parse(&data).unwrap();
+                let (start, end) = (srt.subtitles[0].start, srt.subtitles[0].end);
+                assert_eq!(millis, start.max(end).to_millis(), "{data:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn parse_error_too_many_digits_after_comma() {
+        let data = "1\n00:00:00,0000 --> 00:00:01,000\nHello\n\n";
+        assert_eq!(
+            Err(SrtError::ExpectedTimeSeparator { position: 14 }),
+            Srt::try_parse(data)
+        );
     }
 
     #[test]
@@ -906,11 +963,18 @@ mod tests {
     }
 
     /// Parses `data` and returns each subtitle's sequence number and text,
-    /// checking along the way that serializing and reparsing changes nothing.
+    /// checking along the way that serializing and reparsing changes nothing,
+    /// except for text that contains empty lines.
     fn parse_texts(data: &str) -> Vec<(usize, String)> {
         let srt = Srt::try_parse(data).unwrap();
         let serialized = srt.serialize();
-        assert_eq!(Ok(&srt), Srt::try_parse(&serialized).as_ref());
+        let reparsed = Srt::try_parse(&serialized).unwrap();
+        assert_eq!(srt.subtitles.len(), reparsed.subtitles.len());
+        for (before, after) in srt.iter().zip(&reparsed) {
+            if !before.text.replace('\r', "").contains("\n\n") {
+                assert_eq!(before, after);
+            }
+        }
 
         srt.iter().map(|s| (s.seq(), s.text().to_owned())).collect()
     }
@@ -1034,19 +1098,60 @@ mod tests {
     }
 
     #[test]
-    fn parse_error_text_after_blank_line() {
-        // an empty line always ends the subtitle, so `B` isn't part of its text
-        let data = "1\n00:00:00,000 --> 00:00:01,000\nA\n\nB\n\n";
-        assert_eq!(
-            Err(SrtError::InvalidSequenceNumber { position: 35 }),
-            Srt::try_parse(data)
-        );
+    fn parse_empty_line_within_text() {
+        // no subtitle follows these, so they don't end the text
+        for text in [
+            "A\n\nB",
+            "A\r\n\r\nB",
+            "A\n\n\n \nB\n\nC",
+            "A\n\n42\n\nB",
+            "A\n\nx -> y",
+        ] {
+            let first = format!("1\n00:00:00,000 --> 00:00:01,000\n{text}");
+            let second = "2\n00:00:02,000 --> 00:00:03,000\nC";
+            assert_eq!(owned(&[(1, text)]), parse_texts(&first));
+
+            let expected = owned(&[(1, text), (2, "C")]);
+            for separator in ["\n", "\n\n", "\r\n\r\n", "\n \n"] {
+                let data = format!("{first}{separator}{second}");
+                assert_eq!(expected, parse_texts(&data), "{data:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn parse_missing_blank_line_between_subtitles() {
+        for eol in ["\n", "\r\n"] {
+            let data = "1\n00:00:00,000 --> 00:00:01,000\n\
+                        2 \n0:00:02.5 --> 00:00:03,000 \nA\n42\n\
+                        3\n00:00:04,000 --> 00:00:05,000\nB\n\n\
+                        4\n00:00:06,000 --> 00:00:07,000\nC\n\n"
+                .replace('\n', eol);
+            let second = format!("A{eol}42");
+            let expected = owned(&[(1, ""), (2, &second), (3, "B"), (4, "C")]);
+            assert_eq!(expected, parse_texts(&data), "{data:?}");
+        }
+    }
+
+    #[test]
+    fn parse_text_resembling_a_subtitle() {
+        // without a blank line before them, these aren't taken for malformed subtitles
+        for text in [
+            "A\n2\n00:00:02,000 -> 00:00:03,000",
+            "A\n2\n00:00:02,000 --> 00:00:03,000 B",
+            "A\n2nd\n00:00:02,000 --> 00:00:03,000",
+            "A\n 2\n00:00:02,000 --> 00:00:03,000",
+            "00:00:02,000 --> 00:00:03,000",
+        ] {
+            let data = format!("1\n00:00:00,000 --> 00:00:01,000\n{text}\n\n");
+            assert_eq!(owned(&[(1, text)]), parse_texts(&data));
+        }
     }
 
     #[test]
     fn parse_error_bad_timestamp_after_whitespace_only_line() {
         // must be reported rather than swallowed into the text of subtitle 1
-        let data = "1\n00:00:00,000 --> 00:00:01,000\nA\n \n2\n00:00:02.000 --> 00:00:03.000\nB";
+        let data = "1\n00:00:00,000 --> 00:00:01,000\nA\n \n2\n00:00:2,000 --> 00:00:03,000\nB";
         assert_eq!(
             Err(SrtError::InvalidTimestamp { position: 38 }),
             Srt::try_parse(data)
@@ -1056,7 +1161,7 @@ mod tests {
     #[test]
     fn parse_error_malformed_subtitle_after_ambiguous_blank_line() {
         // must be reported rather than taken for the text of subtitle 1
-        for previous in ["\n", "\n\n", " \n", "A\n \n"] {
+        for previous in ["\n", "\n\n", " \n", "A\n \n", "A\n\n", "A\n\nB\n\n"] {
             let data = format!("1\n00:00:00,000 --> 00:00:01,000\n{previous}");
             let position = data.len();
             for (malformed, expected) in [
@@ -1110,9 +1215,15 @@ mod tests {
             format!(" \n{header}\nB"),
             " \n2\n\n00:00:05,000 --> 00:00:06,000\nB".to_owned(),
         ] {
-            let expected: Vec<_> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+            // a space keeps the number from starting another subtitle
+            let expected = text.replace('2', " 2");
+            let expected: Vec<_> = expected.lines().filter(|l| !l.trim().is_empty()).collect();
             assert_eq!(expected.join("\n"), reparse_text(&text), "{text:?}");
         }
+
+        // this can't be taken for one, so nothing has to change
+        let text = "A\n2\n00:00:05,000 -> 00:00:06,000";
+        assert_eq!(text, reparse_text(text));
     }
 
     #[test]

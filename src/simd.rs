@@ -33,14 +33,13 @@ impl<S: fearless_simd::Simd> Ops for Simd<S> {
 
     #[inline(always)]
     fn classify(self, block: &[u8; 64]) -> Classes {
-        let (mut lf, mut cr, mut digit) = (0, 0, 0);
+        let (mut lf, mut digit) = (0, 0);
         for i in (0..64).step_by(S::u8s::LEN) {
             let bytes = S::u8s::from_slice(self.0, &block[i..i + S::u8s::LEN]);
             lf |= bytes.simd_eq(b'\n').to_bitmask() << i;
-            cr |= bytes.simd_eq(b'\r').to_bitmask() << i;
             digit |= (bytes - b'0').simd_le(9).to_bitmask() << i;
         }
-        Classes { lf, cr, digit }
+        Classes { lf, digit }
     }
 
     #[inline(always)]
@@ -114,7 +113,9 @@ where
 {
     let current = V::from_slice(simd, &window[..V::LEN]);
     let next = V::from_slice(simd, &window[1..=V::LEN]);
-    (current.simd_eq(b'\n') & next.simd_le(b' ')).to_bitmask()
+    let before_blank = current.simd_eq(b'\n') & next.simd_le(b' ');
+    let arrows = current.simd_eq(b'-') & next.simd_eq(b'>');
+    (before_blank | arrows).to_bitmask()
 }
 
 /// Stands for a place that's left empty.
@@ -207,7 +208,7 @@ mod tests {
         for _ in 0..5_000 {
             let window: [u8; 65] = std::array::from_fn(|_| match random(3) {
                 0 => random(256) as u8,
-                _ => b"\n\n\r \t!/09:\0\x0b\x1f"[random(13)],
+                _ => b"\n\n\r \t!/09:\0\x0b\x1f-->>"[random(17)],
             });
             let block = window.first_chunk().unwrap();
             let window_32 = window.first_chunk().unwrap();

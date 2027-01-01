@@ -5,7 +5,12 @@
 //! several subtitles at once.
 //!
 //! Subtitles in the most common form are then parsed by [`common_subtitle`]. It
-//! leaves anything unusual, including all errors, to [`any_subtitle`].
+//! leaves anything unusual to [`any_subtitle`].
+//!
+//! [`common_subtitle`] assumes that an empty line always ends the text. That's wrong
+//! if no subtitle follows, which looks like an error when parsing the next one. So
+//! if there are any, everything is parsed again by [`any_subtitle`] alone, which
+//! doesn't assume anything.
 
 use crate::{
     Result, Srt, SrtError, Subtitle, Timestamp,
@@ -14,17 +19,29 @@ use crate::{
 
 #[inline(always)]
 pub(crate) fn parse<O: Ops>(ops: O, srt: &str) -> Result<Srt<'_>> {
+    if let Some(subtitles) = common_subtitles(ops, srt) {
+        return Ok(Srt { subtitles });
+    }
+    ops.outlined(
+        #[inline(always)]
+        || any_subtitles(ops, srt),
+    )
+}
+
+/// Parses all subtitles, or returns `None` if [`any_subtitles`] has to.
+#[inline(always)]
+fn common_subtitles<O: Ops>(ops: O, srt: &str) -> Option<Vec<Subtitle<'_>>> {
     let b = srt.as_bytes();
-    let bom = if srt.starts_with('\u{feff}') { 3 } else { 0 };
     let mut subtitles = Vec::new();
     // the start of the next subtitle
-    let mut pos = skip_blank_lines(b, bom);
+    let mut pos = first_subtitle(srt);
 
     let mut ends = PossibleEnds::new();
     while let Some(batch) = ends.next_batch(ops, b, pos) {
         let last = batch.last().copied().unwrap_or(0);
-        for &lf in batch {
-            if lf < pos {
+        for &end in batch {
+            // this also skips the arrow between the subtitle's own timestamps
+            if end < pos + COMMON_ARROW_END {
                 if last < pos {
                     break;
                 }
@@ -32,12 +49,14 @@ pub(crate) fn parse<O: Ops>(ops: O, srt: &str) -> Result<Srt<'_>> {
             }
 
             let subtitle;
-            (subtitle, pos) = match common_subtitle(ops, srt, pos, lf) {
+            (subtitle, pos) = match common_subtitle(ops, srt, pos, end) {
                 Some(parsed) => parsed,
-                None => ops.outlined(
-                    #[inline(always)]
-                    || any_subtitle(ops, srt, pos),
-                )?,
+                None => ops
+                    .outlined(
+                        #[inline(always)]
+                        || any_subtitle(ops, srt, pos),
+                    )
+                    .ok()?,
             };
             if subtitles.len() == subtitles.capacity() {
                 reserve(&mut subtitles, pos, srt.len());
@@ -49,14 +68,35 @@ pub(crate) fn parse<O: Ops>(ops: O, srt: &str) -> Result<Srt<'_>> {
     // the last subtitle doesn't have to be followed by a blank line
     while pos < srt.len() {
         let subtitle;
-        (subtitle, pos) = ops.outlined(
-            #[inline(always)]
-            || any_subtitle(ops, srt, pos),
-        )?;
+        (subtitle, pos) = ops
+            .outlined(
+                #[inline(always)]
+                || any_subtitle(ops, srt, pos),
+            )
+            .ok()?;
         subtitles.push(subtitle);
     }
 
+    Some(subtitles)
+}
+
+/// Parses all subtitles, without assuming that they're in the most common form.
+#[inline(always)]
+fn any_subtitles<O: Ops>(ops: O, srt: &str) -> Result<Srt<'_>> {
+    let mut subtitles = Vec::new();
+    let mut pos = first_subtitle(srt);
+    while pos < srt.len() {
+        let subtitle;
+        (subtitle, pos) = any_subtitle(ops, srt, pos)?;
+        subtitles.push(subtitle);
+    }
     Ok(Srt { subtitles })
+}
+
+/// Returns the position of the first subtitle, after any BOM and blank lines.
+fn first_subtitle(srt: &str) -> usize {
+    let bom = if srt.starts_with('\u{feff}') { 3 } else { 0 };
+    skip_blank_lines(srt.as_bytes(), bom)
 }
 
 /// Makes room for more subtitles, assuming that the remaining ones are about as
@@ -70,11 +110,18 @@ fn reserve(subtitles: &mut Vec<Subtitle<'_>>, pos: usize, len: usize) {
     subtitles.reserve(if subtitles.is_empty() { 4 } else { remaining });
 }
 
+/// The most bytes that precede the end of the arrow between the timestamps of a
+/// subtitle in the most common form. That's less than what precedes its text.
+const COMMON_ARROW_END: usize = 7 + 2 + "00:00:00,000 -->".len();
+
 /// How many possible ends to find at a time, at least.
 const BATCH: usize = 192;
 
-/// Finds the LFs that are followed by a space or control character, which are the
-/// only places where a subtitle's text may end.
+/// Finds the only places that may show where a subtitle's text ends:
+/// - An LF that's followed by a space or control character, since the next line may
+///   be blank.
+/// - The start of a `->`, since it may be between the timestamps of a subtitle that
+///   doesn't have a blank line before it.
 struct PossibleEnds {
     /// Everything before this was searched.
     searched: usize,
@@ -150,14 +197,14 @@ impl PossibleEnds {
 
 /// Parses the subtitle at `pos`, returning it and the position of the next one.
 ///
-/// This returns `None` unless it's in the most common form, with text that ends
-/// at the LF at `lf`.
+/// `end` is the first possible end after its timestamps. This returns `None` unless
+/// the subtitle is in the most common form, with text that ends there.
 #[inline(always)]
 fn common_subtitle<O: Ops>(
     ops: O,
     srt: &str,
     pos: usize,
-    lf: usize,
+    end: usize,
 ) -> Option<(Subtitle<'_>, usize)> {
     let b = srt.as_bytes();
     // enough for everything that precedes the text
@@ -165,25 +212,26 @@ fn common_subtitle<O: Ops>(
     let (seq, digits) = common_seq(header.first_chunk()?)?;
     let times = digits + line_ending(header, digits)?;
     let times_end = times + 29;
-    let (start, end) = ops.parse_times(header[times..].first_chunk()?)?;
+    let (start_time, end_time) = ops.parse_times(header[times..].first_chunk()?)?;
 
     let text_start = pos + times_end + line_ending(header, times_end)?;
-    if lf < text_start {
+    if end < text_start {
         return None;
     }
-    let mut next = lf + 1 + line_ending(b, lf + 1)?;
+    // if this is the start of a `->` instead of an LF, there's no line ending after it
+    let mut next = end + 1 + line_ending(b, end + 1)?;
     if b.get(next).is_some_and(|&b| b <= b' ') {
         next = skip_blank_lines(b, next);
     }
-    let mut text_end = lf;
+    let mut text_end = end;
     while text_end > text_start && b[text_end - 1] == b'\r' {
         text_end -= 1;
     }
 
     let subtitle = Subtitle {
         seq,
-        start,
-        end,
+        start: start_time,
+        end: end_time,
         text: srt[text_start..text_end].into(),
     };
     Some((subtitle, next))
@@ -245,8 +293,8 @@ fn any_subtitle<O: Ops>(ops: O, original: &str, pos: usize) -> Result<(Subtitle<
     srt = &srt[discard..];
 
     // time start
-    let start = parse_time(srt, pos(srt))?;
-    srt = &srt[12..];
+    let (start, len) = parse_time(srt, pos(srt))?;
+    srt = &srt[len..];
 
     // time separator
     let b = srt.as_bytes();
@@ -259,8 +307,8 @@ fn any_subtitle<O: Ops>(ops: O, original: &str, pos: usize) -> Result<(Subtitle<
     srt = &srt[5..];
 
     // time end
-    let end = parse_time(srt, pos(srt))?;
-    srt = &srt[12..];
+    let (end, len) = parse_time(srt, pos(srt))?;
+    srt = &srt[len..];
     let discard = newline_discard(srt, pos(srt))?;
     srt = &srt[discard..];
 
@@ -275,37 +323,51 @@ fn any_subtitle<O: Ops>(ops: O, original: &str, pos: usize) -> Result<(Subtitle<
     Ok((subtitle, pos(srt) + text.next))
 }
 
-fn parse_time(s: &str, position: usize) -> Result<Timestamp> {
-    let b = s.as_bytes();
-    if b.len() < 12 {
-        return Err(SrtError::UnexpectedEof);
-    }
-
-    let mut valid = b[0].is_ascii_digit();
-    valid &= b[1].is_ascii_digit();
-    valid &= matches!(b[2], b':');
-    valid &= matches!(b[3], b'0'..=b'5');
-    valid &= b[4].is_ascii_digit();
-    valid &= matches!(b[5], b':');
-    valid &= matches!(b[6], b'0'..=b'5');
-    valid &= b[7].is_ascii_digit();
-    valid &= matches!(b[8], b',');
-    valid &= b[9].is_ascii_digit();
-    valid &= b[10].is_ascii_digit();
-    valid &= b[11].is_ascii_digit();
-    if !valid {
-        return Err(SrtError::InvalidTimestamp { position });
-    }
-
-    // every position read here was checked to be an ASCII digit above
-    let digit = |i: usize| u16::from(b[i] - b'0');
-
-    Ok(Timestamp {
-        hours: digit(0) * 10 + digit(1),
-        minutes: digit(3) * 10 + digit(4),
-        seconds: digit(6) * 10 + digit(7),
-        milliseconds: digit(9) * 100 + digit(10) * 10 + digit(11),
+/// Parses the timestamp that `s` starts with, returning it and its length.
+fn parse_time(s: &str, position: usize) -> Result<(Timestamp, usize)> {
+    parse_valid_time(s.as_bytes()).ok_or(if s.len() < 12 {
+        SrtError::UnexpectedEof
+    } else {
+        SrtError::InvalidTimestamp { position }
     })
+}
+
+/// Like [`parse_time`], without the reason why it's invalid.
+fn parse_valid_time(b: &[u8]) -> Option<(Timestamp, usize)> {
+    let digit = |i: usize| match b.get(i) {
+        Some(b @ b'0'..=b'9') => Some(u16::from(b - b'0')),
+        _ => None,
+    };
+    let below_60 = |i: usize| Some(digit(i).filter(|&n| n < 6)? * 10 + digit(i + 1)?);
+
+    // the first digit of the hours may be missing
+    let (hours, i) = match digit(1) {
+        Some(ones) => (digit(0)? * 10 + ones, 2),
+        None => (digit(0)?, 1),
+    };
+    let separators = (b.get(i)?, b.get(i + 3)?, b.get(i + 6)?);
+    if !matches!(separators, (b':', b':', b',' | b'.')) {
+        return None;
+    }
+    let minutes = below_60(i + 1)?;
+    let seconds = below_60(i + 4)?;
+
+    // this is a decimal fraction, so a single digit stands for tenths of a second
+    let mut len = i + 8;
+    let mut milliseconds = digit(i + 7)? * 100;
+    for unit in [10, 1] {
+        let Some(n) = digit(len) else { break };
+        milliseconds += n * unit;
+        len += 1;
+    }
+
+    let time = Timestamp {
+        hours,
+        minutes,
+        seconds,
+        milliseconds,
+    };
+    Some((time, len))
 }
 
 fn newline_discard(s: &str, position: usize) -> Result<usize> {
@@ -347,15 +409,13 @@ pub(crate) struct Text {
 
 /// Finds a subtitle's text in `b`, the input that follows a line of timestamps.
 ///
-/// An empty line after some text always ends it. Other blank lines are
-/// ambiguous, and end the text only if a subtitle or the end of input follows:
-/// - An empty line before any text may be stray, and is skipped.
-/// - A line of only whitespace may be a way to display an empty line, and is
-///   kept as part of the text.
+/// Blank lines end the text only if another subtitle or the end of input follows.
+/// Otherwise they're kept as part of it, except that an empty line before any text
+/// is skipped. Another subtitle also ends the text without a blank line before it,
+/// but only if its sequence number and timestamps are valid.
 ///
-/// This looks at a whole block at a time. Only empty lines, and lines that start
-/// with a digit, can end the text or show that it has ended before. For each of
-/// the latter, this looks back at whether there are any blank lines before it.
+/// This looks at a whole block at a time. Only lines that start with a digit can
+/// show that the text has ended before them, which [`find_previous_end`] checks.
 #[inline(always)]
 pub(crate) fn find_text<O: Ops>(ops: O, b: &[u8]) -> Text {
     let first = skip_blank_lines(b, 0);
@@ -381,7 +441,7 @@ pub(crate) fn find_text<O: Ops>(ops: O, b: &[u8]) -> Text {
             padded[..b.len() - pos].copy_from_slice(&b[pos..]);
             &padded
         });
-        let Classes { lf, cr, digit } = ops.classify(block);
+        let Classes { lf, digit } = ops.classify(block);
 
         if lf == 0 {
             // either a line that's longer than a block, or the last one
@@ -393,32 +453,20 @@ pub(crate) fn find_text<O: Ops>(ops: O, b: &[u8]) -> Text {
             let Some(len) = b[pos..].iter().position(|&b| b == b'\n') else {
                 break;
             };
-            let next = pos + len + 1;
-            if b[pos..pos + len].iter().all(|&b| b == b'\r') {
-                return text(trim_blank_lines(b, next), skip_blank_lines(b, next));
-            }
-            pos = next;
+            pos += len + 1;
             continue;
         }
 
         // only look at lines that end within this block
         let complete = u64::MAX >> lf.leading_zeros();
         let starts = ((lf << 1) | 1) & complete;
-        // adding a bit to the start of a run of CRs carries it to the byte after them
-        let empty = ((starts & cr).wrapping_add(cr) | starts) & lf;
-        let before_empty = (empty & empty.wrapping_neg()).wrapping_sub(1);
-
-        let mut numbers = starts & digit & before_empty;
+        let mut numbers = starts & digit;
         while numbers != 0 {
             let line = pos + numbers.trailing_zeros() as usize;
             if let Some((end, next)) = find_previous_end(b, line) {
                 return text(end, next);
             }
             numbers &= numbers - 1;
-        }
-        if empty != 0 {
-            let next = pos + empty.trailing_zeros() as usize + 1;
-            return text(trim_blank_lines(b, next), skip_blank_lines(b, next));
         }
         pos += 64 - lf.leading_zeros() as usize;
     }
@@ -438,7 +486,8 @@ pub(crate) fn find_text<O: Ops>(ops: O, b: &[u8]) -> Text {
 ///
 /// That's if it resembles timestamps, and one of the two lines before it is blank.
 /// This is deliberately loose, so that a malformed subtitle is reported as an
-/// error instead of being taken for the previous one's text.
+/// error instead of being taken for the previous one's text. Without a blank line,
+/// it's only another subtitle if [`is_header`] returns true.
 #[inline(never)]
 fn find_previous_end(b: &[u8], line: usize) -> Option<(usize, usize)> {
     let contents = b[line..].split(|&b| b == b'\n').next()?;
@@ -446,15 +495,30 @@ fn find_previous_end(b: &[u8], line: usize) -> Option<(usize, usize)> {
         return None;
     }
 
-    let mut next = line;
-    for _ in 0..2 {
-        let previous = start_of_line(b, next.checked_sub(1)?);
-        if is_blank(&b[previous..next - 1]) {
-            return Some((trim_blank_lines(b, next), next));
-        }
-        next = previous;
+    let previous = start_of_line(b, line.checked_sub(1)?);
+    if is_blank(&b[previous..line - 1]) {
+        return Some((trim_blank_lines(b, line), line));
+    }
+    let blank_before_previous = previous
+        .checked_sub(1)
+        .is_some_and(|end| is_blank(&b[start_of_line(b, end)..end]));
+    if blank_before_previous || is_header(&b[previous..line - 1], contents) {
+        return Some((trim_blank_lines(b, previous), previous));
     }
     None
+}
+
+/// Returns whether two lines, without their LFs, are the sequence number and
+/// timestamps of a subtitle.
+pub(crate) fn is_header(number: &[u8], timestamps: &[u8]) -> bool {
+    let digits = number.iter().take_while(|b| b.is_ascii_digit()).count();
+    let valid_timestamps = || {
+        let (_, len) = parse_valid_time(timestamps)?;
+        let rest = timestamps[len..].strip_prefix(b" --> ")?;
+        let (_, len) = parse_valid_time(rest)?;
+        Some(is_blank(&rest[len..]))
+    };
+    digits > 0 && is_blank(&number[digits..]) && valid_timestamps() == Some(true)
 }
 
 /// Returns the start of the line that contains `pos`, or ends there.

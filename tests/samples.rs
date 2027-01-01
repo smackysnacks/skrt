@@ -2,8 +2,8 @@
 //!
 //! Every file in there must parse. There's no need to list new ones anywhere.
 //!
-//! The samples of a scene in a bike shop are free to use, and from
-//! <https://dualsubtitles.io/formats/sample-subtitle-files>.
+//! The samples of a scene in a bike shop and `edge-cases.srt` are free to use, and
+//! from <https://dualsubtitles.io/formats/sample-subtitle-files>.
 
 mod reference;
 
@@ -81,4 +81,38 @@ fn samples() {
         }
     }
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}
+
+/// Checks the sample with the most deviations against how its authors read it, which
+/// is explained at <https://dualsubtitles.io/formats/srt>.
+#[test]
+fn edge_cases() {
+    let data = include_str!("samples/edge-cases.srt");
+    let srt = Srt::try_parse(data).unwrap();
+    let subtitles: Vec<_> = srt
+        .iter()
+        .map(|s| {
+            (
+                s.seq(),
+                s.start().to_millis(),
+                s.end().to_millis(),
+                s.text(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        [
+            (
+                1,
+                1_500,
+                3_000,
+                "<font color=\"#ffe36e\">Ticket</font> {\\an8}number?"
+            ),
+            (2, 3_400, 4_600, "42"),
+            (3, 5_000, 7_000, "Line one\r\n\r\nline after a blank line"),
+            (4, 7_200, 9_000, "No blank line before this cue's number."),
+            (5, 3_723_450, 3_725_900, "A cue after the one-hour mark."),
+        ],
+        subtitles[..]
+    );
 }

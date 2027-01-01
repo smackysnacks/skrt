@@ -16,6 +16,8 @@ const PIECES: &[&str] = &[
     "\n \n12345678\n12:34:56,789 --> 98:59:07,601\n",
     "\n\n5\n00:00:00,000 --> 00:00:01,000\nText of a more typical length,\nover two lines.\n\n",
     "\r\n\r\n6\r\n00:00:00,000 --> 00:00:01,000\r\nA line\r\nand another\r\n\r\n",
+    "0:00:02.5 --> 00:00:03,25",
+    "\n3\n00:00:00,000 --> 00:00:01,000\n",
     "\n- a line\n - another line\n",
     "a line that's longer than sixty-four bytes, so that it doesn't fit into a single block\n",
     "                                                                            \n",

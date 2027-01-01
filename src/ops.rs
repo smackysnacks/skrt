@@ -8,9 +8,10 @@ use crate::Timestamp;
 /// things that may differ between platforms.
 pub(crate) trait Ops: Copy {
     /// Returns a bit for each of the first 64 bytes that's an LF and is followed
-    /// by a space or control character.
+    /// by a space or control character, or that starts a `->`.
     ///
-    /// Only there may the next line be blank, and so may a subtitle's text end.
+    /// Only after the former may the next line be blank, and only a line with the
+    /// latter may be the timestamps of a subtitle. So only these may end a text.
     fn possible_ends(self, window: &[u8; 65]) -> u64;
 
     /// Like [`Ops::possible_ends`], for the first 32 bytes.
@@ -39,7 +40,6 @@ pub(crate) trait Ops: Copy {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Classes {
     pub lf: u64,
-    pub cr: u64,
     pub digit: u64,
 }
 

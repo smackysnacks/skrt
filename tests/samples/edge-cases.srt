@@ -1,0 +1,21 @@
+﻿1
+00:00:01,5 --> 00:00:03,000
+<font color="#ffe36e">Ticket</font> {\an8}number?
+
+
+2
+00:00:03.400 --> 00:00:04.600
+42
+
+3
+0:00:05,000 --> 0:00:07,000
+Line one
+
+line after a blank line
+4
+00:00:07,200 --> 00:00:09,000
+No blank line before this cue's number.
+
+5
+01:02:03,450 --> 01:02:05,900
+A cue after the one-hour mark.

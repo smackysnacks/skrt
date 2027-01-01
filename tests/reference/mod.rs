@@ -31,8 +31,8 @@ pub fn parse(mut srt: &str) -> Result<Vec<Subtitle<'_>>> {
         srt = &srt[discard..];
 
         // time start
-        let start_time = parse_time(srt, pos(srt))?;
-        srt = &srt[12..];
+        let (start_time, len) = parse_time(srt, pos(srt))?;
+        srt = &srt[len..];
 
         // time separator
         let b = srt.as_bytes();
@@ -45,8 +45,8 @@ pub fn parse(mut srt: &str) -> Result<Vec<Subtitle<'_>>> {
         srt = &srt[5..];
 
         // time end
-        let end_time = parse_time(srt, pos(srt))?;
-        srt = &srt[12..];
+        let (end_time, len) = parse_time(srt, pos(srt))?;
+        srt = &srt[len..];
         let discard = newline_discard(srt, pos(srt))?;
         srt = &srt[discard..];
 
@@ -73,34 +73,35 @@ pub fn serialize(srt: &Srt<'_>) -> String {
     s
 }
 
-fn parse_time(s: &str, position: usize) -> Result<Timestamp> {
-    let b = s.as_bytes();
-    if b.len() < 12 {
-        return Err(SrtError::UnexpectedEof);
-    }
+/// Parses the timestamp that `s` starts with, returning it and its length.
+fn parse_time(s: &str, position: usize) -> Result<(Timestamp, usize)> {
+    parse_valid_time(s).ok_or(if s.len() < 12 {
+        SrtError::UnexpectedEof
+    } else {
+        SrtError::InvalidTimestamp { position }
+    })
+}
 
-    let mut valid = b[0].is_ascii_digit();
-    valid &= b[1].is_ascii_digit();
-    valid &= matches!(b[2], b':');
-    valid &= matches!(b[3], b'0'..=b'5');
-    valid &= b[4].is_ascii_digit();
-    valid &= matches!(b[5], b':');
-    valid &= matches!(b[6], b'0'..=b'5');
-    valid &= b[7].is_ascii_digit();
-    valid &= matches!(b[8], b',');
-    valid &= b[9].is_ascii_digit();
-    valid &= b[10].is_ascii_digit();
-    valid &= b[11].is_ascii_digit();
-    if !valid {
-        return Err(SrtError::InvalidTimestamp { position });
-    }
+fn parse_valid_time(s: &str) -> Option<(Timestamp, usize)> {
+    let (hours, rest) = s.split_once(':')?;
+    let (minutes, rest) = rest.split_once(':')?;
+    let (seconds, rest) = rest.split_once([',', '.'])?;
+    // anything after the third digit isn't a part of the timestamp
+    let digits = rest.bytes().take(3).take_while(u8::is_ascii_digit).count();
+    let fraction = &rest[..digits];
 
-    // every position read here was checked to be an ASCII digit above
-    let digit = |i: usize| u64::from(b[i] - b'0');
-    let hours = digit(0) * 10 + digit(1);
-    let minutes = hours * 60 + digit(3) * 10 + digit(4);
-    let seconds = minutes * 60 + digit(6) * 10 + digit(7);
-    Timestamp::from_millis(seconds * 1000 + digit(9) * 100 + digit(10) * 10 + digit(11))
+    let number = |s: &str, lengths: std::ops::RangeInclusive<usize>| {
+        let valid = lengths.contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+        valid.then(|| s.parse::<u64>().unwrap())
+    };
+    let hours = number(hours, 1..=2)?;
+    let minutes = number(minutes, 2..=2).filter(|&n| n < 60)?;
+    let seconds = number(seconds, 2..=2).filter(|&n| n < 60)?;
+    // it's a decimal fraction, so a single digit stands for tenths of a second
+    let millis = number(fraction, 1..=3)? * [100, 10, 1][digits - 1];
+
+    let time = Timestamp::from_millis(((hours * 60 + minutes) * 60 + seconds) * 1000 + millis);
+    Some((time.unwrap(), s.len() - rest.len() + digits))
 }
 
 fn newline_discard(s: &str, position: usize) -> Result<usize> {
@@ -179,65 +180,88 @@ fn resembles_timestamps(line: &str) -> bool {
     line.starts_with(|c: char| c.is_ascii_digit()) && line.contains("->")
 }
 
+/// Returns whether two lines are the sequence number and timestamps of a subtitle.
+fn is_header(number: &str, timestamps: &str) -> bool {
+    let number = number.trim_end_matches([' ', '\t']);
+    let valid_timestamps = || {
+        let (_, len) = parse_valid_time(timestamps)?;
+        let rest = timestamps[len..].strip_prefix(" --> ")?;
+        let (_, len) = parse_valid_time(rest)?;
+        Some(is_blank(&rest[len..]))
+    };
+    !number.is_empty()
+        && number.bytes().all(|b| b.is_ascii_digit())
+        && valid_timestamps() == Some(true)
+}
+
 /// Splits `s`, the input following a timestamp line, into the subtitle's text
 /// and the input following the blank lines that end it.
 ///
-/// An empty line after some text always ends it. Other blank lines are
-/// ambiguous, and end the text only if a subtitle or the end of input follows:
-/// - An empty line before any text may be stray, and is skipped.
-/// - A line of only whitespace may be a way to display an empty line, and is
-///   kept as part of the text.
+/// Blank lines end the text only if another subtitle or the end of input follows.
+/// Otherwise they're kept as part of it, except that an empty line before any text
+/// is skipped. Another subtitle also ends the text without a blank line before it,
+/// but only if its sequence number and timestamps are valid.
 fn split_text(s: &str) -> (&str, &str) {
-    let (mut remaining, found_empty) = skip_blank_lines(s);
-    let text = if found_empty { remaining } else { s };
+    let (first, found_empty) = skip_blank_lines(s);
+    let text = if found_empty { first } else { s };
 
-    // Ambiguous blank lines turn out to have ended the text if either of the two
-    // lines after them, a sequence number and timestamps, resembles the latter.
+    // the end of the last line that isn't blank
     let mut end = 0;
-    let mut after = remaining;
-    let mut undecided_lines = if remaining.len() < s.len() { 2 } else { 0 };
+    // where the text ended and the input continued at the last blank lines
+    let (mut blank_end, mut after) = (0, first);
+    // how many lines there were since then
+    let mut lines = if first.len() < s.len() { 0 } else { 2 };
+    // the previous line, where it starts, and the end of the text before it
+    let mut previous = ("", s, 0);
 
+    let mut remaining = first;
     while !remaining.is_empty() {
         let (line, rest) = split_line(remaining);
-        if undecided_lines > 0 {
-            if resembles_timestamps(line) {
-                return (&text[..end], after);
-            }
-            undecided_lines -= 1;
+        if lines < 2 && resembles_timestamps(line) {
+            return (&text[..blank_end], after);
         }
+        if is_header(previous.0, line) {
+            return (&text[..previous.2], previous.1);
+        }
+        previous = (line, remaining, end);
+        end = text.len() - remaining.len() + line.len();
+        lines += 1;
 
-        let line_end = text.len() - remaining.len() + line.len();
-        let (next, found_empty) = skip_blank_lines(rest);
-        if found_empty || next.is_empty() {
-            return (&text[..line_end], next);
+        (remaining, _) = skip_blank_lines(rest);
+        if remaining.len() < rest.len() {
+            (blank_end, after, lines) = (end, remaining, 0);
+            previous.0 = "";
         }
-        if next.len() < rest.len() {
-            (end, after, undecided_lines) = (line_end, next, 2);
-        }
-        remaining = next;
     }
 
-    ("", remaining)
+    (&text[..end], remaining)
 }
 
-/// Appends subtitle text to `out`, removing all blank lines if any of them would
-/// end the subtitle early.
+/// Appends subtitle text to `out`.
+///
+/// If it contains any empty lines, or anything that would end the subtitle early,
+/// this removes all blank lines, and adds a space before each sequence number that
+/// would still start another subtitle.
 fn push_text(out: &mut String, text: &str) {
     let (parsed, rest) = split_text(text);
-    if rest.is_empty() {
+    let mut complete_lines = text
+        .split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'));
+    let has_empty_line = complete_lines.any(|line| split_line(line).0.is_empty());
+    if rest.is_empty() && !has_empty_line {
         out.push_str(parsed);
         return;
     }
 
-    let mut separator = "";
-    let mut remaining = text;
-    while !remaining.is_empty() {
-        let (line, rest) = split_line(remaining);
-        if !is_blank(line) {
-            out.push_str(separator);
-            out.push_str(line);
-            separator = "\n";
+    let lines = text.split('\n').map(|line| line.trim_end_matches('\r'));
+    let lines: Vec<_> = lines.filter(|line| !is_blank(line)).collect();
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
         }
-        remaining = rest;
+        if lines.get(i + 1).is_some_and(|next| is_header(line, next)) {
+            out.push(' ');
+        }
+        out.push_str(line);
     }
 }

@@ -12,24 +12,23 @@ pub(crate) struct Portable;
 impl Ops for Portable {
     #[inline(always)]
     fn possible_ends(self, window: &[u8; 65]) -> u64 {
-        bitmask::<64>(|i| (window[i] == b'\n') & (window[i + 1] <= b' '))
+        bitmask::<64>(|i| is_possible_end(window[i], window[i + 1]))
     }
 
     #[inline(always)]
     fn possible_ends_32(self, window: &[u8; 33]) -> u64 {
-        bitmask::<32>(|i| (window[i] == b'\n') & (window[i + 1] <= b' '))
+        bitmask::<32>(|i| is_possible_end(window[i], window[i + 1]))
     }
 
     #[inline(always)]
     fn possible_ends_16(self, window: &[u8; 17]) -> u64 {
-        bitmask::<16>(|i| (window[i] == b'\n') & (window[i + 1] <= b' '))
+        bitmask::<16>(|i| is_possible_end(window[i], window[i + 1]))
     }
 
     #[inline(always)]
     fn classify(self, block: &[u8; 64]) -> Classes {
         Classes {
             lf: bitmask::<64>(|i| block[i] == b'\n'),
-            cr: bitmask::<64>(|i| block[i] == b'\r'),
             digit: bitmask::<64>(|i| block[i].wrapping_sub(b'0') <= 9),
         }
     }
@@ -69,6 +68,12 @@ impl Ops for Portable {
     fn outlined<R>(self, f: impl FnOnce() -> R) -> R {
         f()
     }
+}
+
+/// Returns whether a byte is a possible end, given the one after it.
+#[inline(always)]
+pub(crate) fn is_possible_end(byte: u8, next: u8) -> bool {
+    ((byte == b'\n') & (next <= b' ')) | ((byte == b'-') & (next == b'>'))
 }
 
 /// Returns a bit for each index that `f` returns true for.

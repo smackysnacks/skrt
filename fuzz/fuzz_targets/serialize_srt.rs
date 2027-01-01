@@ -22,17 +22,18 @@ fuzz_target!(|texts: Vec<&str>| {
         assert_eq!(original.start(), parsed.start());
         assert_eq!(original.end(), parsed.end());
 
-        // only blank lines and line endings may differ
+        // only blank lines, line endings, and spaces before numbers may differ
         assert_eq!(text_lines(original.text()), text_lines(parsed.text()));
     }
 
     assert_eq!(serialized, parsed.serialize());
 });
 
-/// Returns the lines of `text` that aren't blank, without their line endings.
+/// Returns the lines of `text` that aren't blank, without their line endings or the
+/// spaces before them.
 fn text_lines(text: &str) -> Vec<&str> {
     text.split('\n')
-        .map(|line| line.trim_end_matches('\r'))
+        .map(|line| line.trim_end_matches('\r').trim_start_matches(' '))
         .filter(|line| !line.trim_matches([' ', '\t']).is_empty())
         .collect()
 }

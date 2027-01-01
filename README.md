@@ -128,13 +128,18 @@ This crate handles common real-world variations:
 - Separator lines that contain spaces or tabs
 - Subtitles without any text
 - Files that don't end with a trailing blank line
+- Blank lines within a subtitle's text, and missing ones between subtitles
+- Timestamps with a single digit for hours, a period instead of a comma, or fewer than three digits after it. Those are a decimal
+  fraction, so `00:00:01,5` is one and a half seconds.
 
-An empty line ends a subtitle, except that empty lines between the timestamps and the text are skipped. A line containing only
-spaces or tabs is kept as part of the text, unless it's followed by another subtitle or the end of the file.
-Any line that starts with a digit and contains `->` is taken for the timestamps of another subtitle there, even if it's malformed.
+Blank lines end a subtitle only if another subtitle or the end of the file follows. Otherwise they're kept as part of the text,
+except that empty lines between the timestamps and the text are skipped. Any line that starts with a digit and contains `->` is
+taken for the timestamps of another subtitle there, even if it's malformed. Without a blank line before it, another subtitle is
+only recognized if its sequence number and timestamps are valid.
 
-SRT can't represent blank lines within a subtitle's text. If any of them would end the subtitle early, `serialize` removes all
-blank lines from its text.
+Not every program accepts empty lines within a subtitle's text. If there are any, or a blank line would end the subtitle early,
+`serialize` removes all blank lines from its text. If the text contains the sequence number and timestamps of another subtitle,
+`serialize` adds a space before the number, so that they aren't taken for one.
 
 ## Development
 
