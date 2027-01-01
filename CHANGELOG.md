@@ -33,9 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subtitles, which previously failed with `InvalidSequenceNumber`.
 - `Srt::try_parse` no longer merges a subtitle into the text of the previous one
   when the previous one has no text, or when the line separating them contains
-  spaces or tabs or has a different line ending than the line before it.
-- `Srt::serialize` removes blank lines from a subtitle's text when they would
-  end the subtitle early, which previously produced files that
+  spaces or tabs or has a different line ending than the line before it. If the
+  second subtitle is malformed, that's now reported as an error.
+- `Srt::try_parse` skips empty lines between a subtitle's timestamps and its
+  text. Previously a single one became part of the text, and more than one
+  failed with `InvalidSequenceNumber`.
+- `Srt::serialize` removes blank lines from a subtitle's text when any of them
+  would end the subtitle early, which previously produced files that
   `Srt::try_parse` rejected.
 
 ## [0.1.1] - 2026-01-20

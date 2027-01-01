@@ -551,7 +551,8 @@ impl<'a> Srt<'a> {
     /// - Subtitles without any text
     /// - Missing final blank line
     ///
-    /// An empty line always ends a subtitle. A line containing only spaces or
+    /// An empty line ends a subtitle, except that empty lines between the
+    /// timestamps and the text are skipped. A line containing only spaces or
     /// tabs is kept as part of the text, unless it's followed by another
     /// subtitle or the end of the input.
     ///
@@ -662,8 +663,9 @@ impl<'a> Srt<'a> {
     /// The output uses LF line endings. Each subtitle block is separated
     /// by a blank line.
     ///
-    /// SRT has no way to represent blank lines within a subtitle's text, so
-    /// they're removed if they would otherwise end the subtitle early.
+    /// SRT has no way to represent blank lines within a subtitle's text. If any
+    /// of them would end the subtitle early, all blank lines are removed from
+    /// its text.
     ///
     /// # Example
     ///
@@ -807,6 +809,9 @@ fn strip_prefix_bom(s: &str) -> &str {
 }
 
 /// Splits `s` after its first line, dropping the line ending.
+///
+/// Every trailing CR is dropped, not just the one in a CRLF. If text could end
+/// with a CR, serializing it would turn that into part of a CRLF.
 fn split_line(s: &str) -> (&str, &str) {
     let (line, rest) = s.split_once('\n').unwrap_or((s, ""));
     (line.trim_end_matches('\r'), rest)
@@ -831,30 +836,34 @@ fn skip_blank_lines(mut s: &str) -> (&str, bool) {
     (s, found_empty)
 }
 
-/// Returns whether `s` looks like the start of a subtitle: a line with a
-/// number, then a line with an arrow. The timestamps aren't validated, so that
-/// malformed ones are reported as errors instead of being taken for text.
+/// Returns whether `s` looks like the start of a subtitle, which is when its
+/// first or second line resembles a pair of timestamps.
+///
+/// This is deliberately loose, so that a malformed subtitle is reported as an
+/// error instead of being taken for the previous one's text.
 fn starts_subtitle(s: &str) -> bool {
-    let (seq, rest) = split_line(s);
-    let seq = seq.trim_end_matches([' ', '\t']);
-    let (time, _) = split_line(rest);
+    let (first, rest) = split_line(s);
+    let (second, _) = split_line(rest);
 
-    !seq.is_empty() && seq.bytes().all(|b| b.is_ascii_digit()) && time.contains("-->")
+    [first, second]
+        .iter()
+        .any(|line| line.starts_with(|c: char| c.is_ascii_digit()) && line.contains("->"))
 }
 
 /// Splits `s`, the input following a timestamp line, into the subtitle's text
 /// and the input following the blank lines that end it.
 ///
-/// An empty line always ends the text. A line of only whitespace is ambiguous:
-/// it may be a sloppy separator, or a way to display an empty line within the
-/// text. It ends the text only if a subtitle or the end of input comes next.
+/// An empty line after some text always ends it. Other blank lines are
+/// ambiguous, and end the text only if a subtitle or the end of input follows:
+/// - An empty line before any text may be stray, and is skipped.
+/// - A line of only whitespace may be a way to display an empty line, and is
+///   kept as part of the text.
 fn split_text(s: &str) -> (&str, &str) {
     let (after, found_empty) = skip_blank_lines(s);
     if after.is_empty() || (after.len() < s.len() && starts_subtitle(after)) {
         return ("", after);
     }
 
-    // tolerate a stray empty line between the timestamps and the text
     let text = if found_empty { after } else { s };
 
     let mut remaining = after;
@@ -871,8 +880,8 @@ fn split_text(s: &str) -> (&str, &str) {
     }
 }
 
-/// Appends subtitle text to `out`, removing blank lines if they would end the
-/// subtitle early.
+/// Appends subtitle text to `out`, removing all blank lines if any of them would
+/// end the subtitle early.
 fn push_text(out: &mut String, text: &str) {
     let (parsed, rest) = split_text(text);
     if rest.is_empty() {
@@ -960,7 +969,19 @@ mod tests {
     fn parse_error_missing_sequence_number() {
         let data = "\n00:00:00,000 --> 00:00:01,000\nHello\n\n";
         let err = Srt::try_parse(data).unwrap_err();
-        assert!(matches!(err, SrtError::InvalidSequenceNumber { .. }));
+        assert_eq!(SrtError::InvalidSequenceNumber { position: 1 }, err);
+    }
+
+    #[test]
+    fn parse_error_sequence_number_followed_by_other_characters() {
+        // in the first one, the `00` of the timestamp isn't a sequence number
+        for data in [
+            "00:00:00,000 --> 00:00:01,000\nHello\n\n",
+            "1abc\n00:00:00,000 --> 00:00:01,000\nHello\n\n",
+        ] {
+            let err = Srt::try_parse(data).unwrap_err();
+            assert_eq!(SrtError::InvalidSequenceNumber { position: 0 }, err);
+        }
     }
 
     #[test]
@@ -1154,7 +1175,13 @@ mod tests {
     #[test]
     fn parse_whitespace_only_line_within_text() {
         // some files use these to show an empty line in the middle of a subtitle
-        for text in ["A\n \nB", "A\n \t\n \nB", " \nA", "A\n \n42\nB"] {
+        for text in [
+            "A\n \nB",
+            "A\n \t\n \nB",
+            " \nA",
+            "A\n \n42\nB",
+            "A\n \nx -> y",
+        ] {
             let data = format!("1\n00:00:00,000 --> 00:00:01,000\n{text}\n\n");
             assert_eq!(owned(&[(1, text)]), parse_texts(&data));
         }
@@ -1189,6 +1216,34 @@ mod tests {
     }
 
     #[test]
+    fn parse_error_malformed_subtitle_after_ambiguous_blank_line() {
+        // must be reported rather than taken for the text of subtitle 1
+        for previous in ["\n", "\n\n", " \n", "A\n \n"] {
+            let data = format!("1\n00:00:00,000 --> 00:00:01,000\n{previous}");
+            let position = data.len();
+            for (malformed, expected) in [
+                (
+                    "00:00:02,000 --> 00:00:03,000\nB",
+                    SrtError::InvalidSequenceNumber { position },
+                ),
+                (
+                    "abc\n00:00:02,000 --> 00:00:03,000\nB",
+                    SrtError::InvalidSequenceNumber { position },
+                ),
+                (
+                    "2\n00:00:02,000 -> 00:00:03,000\nB",
+                    SrtError::ExpectedTimeSeparator {
+                        position: position + 14,
+                    },
+                ),
+            ] {
+                let data = format!("{data}{malformed}");
+                assert_eq!(Err(expected), Srt::try_parse(&data), "{data:?}");
+            }
+        }
+    }
+
+    #[test]
     fn serialize_removes_blank_lines_from_text() {
         for (text, expected) in [
             ("A\n\nB", "A\nB"),
@@ -1220,6 +1275,21 @@ mod tests {
             let expected: Vec<_> = text.lines().filter(|l| !l.trim().is_empty()).collect();
             assert_eq!(expected.join("\n"), reparse_text(&text), "{text:?}");
         }
+    }
+
+    #[test]
+    fn serialize_empty_text() {
+        let mut srt = Srt::new();
+        srt.add_subtitle(Timestamp::default(), Timestamp::default(), "".into());
+        srt.add_subtitle(Timestamp::default(), Timestamp::default(), "A".into());
+
+        // An empty line of text, then the blank line that ends the subtitle.
+        // skrt 0.1.1 merges the two subtitles if there's only one blank line.
+        assert_eq!(
+            "1\n00:00:00,000 --> 00:00:00,000\n\n\n\
+             2\n00:00:00,000 --> 00:00:00,000\nA\n\n",
+            srt.serialize()
+        );
     }
 
     #[test]

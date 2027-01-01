@@ -121,9 +121,11 @@ This crate handles common real-world variations:
 - Subtitles without any text
 - Files that don't end with a trailing blank line
 
-An empty line always ends a subtitle. A line containing only spaces or tabs is kept as part of the text, unless it's followed by
-another subtitle or the end of the file. SRT can't represent blank lines within a subtitle's text, so `serialize` removes them if
-they would otherwise end the subtitle early.
+An empty line ends a subtitle, except that empty lines between the timestamps and the text are skipped. A line containing only
+spaces or tabs is kept as part of the text, unless it's followed by another subtitle or the end of the file.
+
+SRT can't represent blank lines within a subtitle's text. If any of them would end the subtitle early, `serialize` removes all
+blank lines from its text.
 
 ## Development
 
