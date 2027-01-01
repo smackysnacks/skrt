@@ -41,7 +41,8 @@ bench *args:
 
 # Run cargo clippy on workspace
 lint:
-    cargo clippy --workspace
+    cargo clippy --workspace --all-targets
+    cargo clippy --workspace --all-targets --all-features
 
 # Scan Cargo.lock for known vulnerabilities in dependencies
 audit:
