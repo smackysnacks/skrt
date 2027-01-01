@@ -10,7 +10,7 @@ A fast, zero-copy parser and serializer for SubRip Text (SRT) subtitle files in 
 ## Features
 
 - Zero-copy parsing - Subtitle text borrows directly from the input string when possible
-- Flexible input handling - Supports LF and CRLF line endings, optional UTF-8 BOM, trailing whitespace, and missing final newlines
+- Flexible input handling - Supports LF and CRLF line endings, optional UTF-8 BOM, trailing whitespace, extra blank lines, and missing final newlines
 - Shift timestamps forward or backward with millisecond precision
 - Create subtitle files programmatically
 - Detailed error reporting
@@ -116,7 +116,14 @@ This crate handles common real-world variations:
 - Both LF (\n) and CRLF (\r\n) line endings
 - Optional UTF-8 BOM at the start of the file
 - Trailing whitespace after timestamp lines
+- Extra blank lines before, between, and after subtitles
+- Separator lines that contain spaces or tabs
+- Subtitles without any text
 - Files that don't end with a trailing blank line
+
+An empty line always ends a subtitle. A line containing only spaces or tabs is kept as part of the text, unless it's followed by
+another subtitle or the end of the file. SRT can't represent blank lines within a subtitle's text, so `serialize` removes them if
+they would otherwise end the subtitle early.
 
 ## Development
 

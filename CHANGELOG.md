@@ -17,10 +17,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Marked the `Subtitle` getters, `Timestamp::to_millis`, `Srt::new`,
   `Srt::subtitles`, and `Srt::serialize` as `#[must_use]`, so discarding their
   results now produces a warning.
+- `Srt::try_parse` reports `InvalidSequenceNumber` instead of `ExpectedNewline`
+  when a sequence number is directly followed by other characters, such as when
+  a subtitle has no sequence number and starts with its timestamps.
 
 ### Removed
 
 - `homepage` from the package metadata, which duplicated `repository`.
+
+### Fixed
+
+- `Srt::try_parse` no longer includes the final line ending in the last
+  subtitle's text when the file ends with a single newline.
+- `Srt::try_parse` accepts extra blank lines before, between, and after
+  subtitles, which previously failed with `InvalidSequenceNumber`.
+- `Srt::try_parse` no longer merges a subtitle into the text of the previous one
+  when the previous one has no text, or when the line separating them contains
+  spaces or tabs or has a different line ending than the line before it.
+- `Srt::serialize` removes blank lines from a subtitle's text when they would
+  end the subtitle early, which previously produced files that
+  `Srt::try_parse` rejected.
 
 ## [0.1.1] - 2026-01-20
 
