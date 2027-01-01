@@ -134,15 +134,16 @@ macro_rules! return_with_ops {
 pub enum SrtError {
     /// Input ended unexpectedly.
     ///
-    /// Returned when the parser reaches the end of input while expecting
-    /// more data, such as a complete timestamp.
+    /// Returned when the input ends where more data is expected, such as in the
+    /// middle of a timestamp that's valid so far.
     UnexpectedEof,
 
     /// Invalid or missing sequence number.
     ///
-    /// Each subtitle block must begin with a positive integer sequence number.
-    /// This error is returned when the sequence number is missing, empty,
-    /// or contains non-digit characters.
+    /// Each subtitle block must begin with a sequence number. They usually count
+    /// up from 1, but may be any number that fits into a `usize`. This error is
+    /// returned when the sequence number is missing, too large, or contains
+    /// non-digit characters.
     InvalidSequenceNumber {
         /// Byte offset where the invalid sequence number was found.
         position: usize,
@@ -619,8 +620,15 @@ impl<'a> Srt<'a> {
     /// input follows. Otherwise they're kept as part of the text, except that
     /// empty lines between the timestamps and the text are skipped.
     ///
+    /// After a blank line, anything that resembles another subtitle is taken for
+    /// one, so that it results in an error if it's malformed. That's the case if:
+    /// - One of the next two lines starts with a digit and contains `->`. This
+    ///   includes text such as `1 -> 2`.
+    /// - The next line is a number, and the one after it contains `->` or starts
+    ///   with digits and a colon.
+    ///
     /// Another subtitle also ends the previous one without a blank line between
-    /// them, as long as its sequence number and timestamps are valid.
+    /// them, but only if its sequence number and timestamps are valid.
     ///
     /// # Errors
     ///
@@ -675,14 +683,16 @@ impl<'a> Srt<'a> {
 
     /// Serializes the subtitles to an SRT-formatted string.
     ///
-    /// The output uses LF line endings. Each subtitle block is separated
-    /// by a blank line.
+    /// The output uses LF line endings, except that the ones within a subtitle's
+    /// text are usually kept as they are. Each subtitle block is separated by a
+    /// blank line.
     ///
     /// SRT has no way to represent some text, and not every program accepts
-    /// empty lines within it. If a subtitle's text contains any, or a blank line
-    /// that would end it early, all blank lines are removed from it. If the text
-    /// contains the sequence number and timestamps of another subtitle, a space
-    /// is added before the number to keep them from being taken for one.
+    /// empty lines within it. If a subtitle's text contains any, or anything else
+    /// that would end it early, all blank lines are removed from it, and its line
+    /// endings are changed to LF. If it contains the sequence number and
+    /// timestamps of another subtitle, a space is also added before the number to
+    /// keep them from being taken for one.
     ///
     /// # Example
     ///
@@ -915,6 +925,31 @@ mod tests {
     }
 
     #[test]
+    fn parse_error_eof_only_if_incomplete() {
+        let complete = "00:00:00,0";
+        for len in 0..complete.len() {
+            let data = format!("1\n00:00:00,000 --> {}", &complete[..len]);
+            assert_eq!(Err(SrtError::UnexpectedEof), Srt::try_parse(&data));
+        }
+        for len in 0..5 {
+            let data = format!("1\n00:00:00,000{}", &" --> "[..len]);
+            assert_eq!(Err(SrtError::UnexpectedEof), Srt::try_parse(&data));
+        }
+
+        // nothing that could follow these would make them valid
+        for end in ["0:00:60,0\nA", "0:60", "00:00\n", "00:00:00;", "x"] {
+            let data = format!("1\n00:00:00,000 --> {end}");
+            let expected = Err(SrtError::InvalidTimestamp { position: 19 });
+            assert_eq!(expected, Srt::try_parse(&data), "{data:?}");
+        }
+        for separator in ["\nA", " ->", "-->"] {
+            let data = format!("1\n00:00:00,000{separator}");
+            let expected = Err(SrtError::ExpectedTimeSeparator { position: 14 });
+            assert_eq!(expected, Srt::try_parse(&data), "{data:?}");
+        }
+    }
+
+    #[test]
     fn parse_error_position_is_accurate() {
         let data = "1\n00:00:00,000 --> 00:XX:01,000\nHello\n\n";
         let err = Srt::try_parse(data).unwrap_err();
@@ -1005,6 +1040,24 @@ mod tests {
             let data = format!("1\n00:00:00,000 --> 00:00:01,000\nHello{eol}");
             assert_eq!(owned(&[(1, "Hello")]), parse_texts(&data), "{eol:?}");
         }
+    }
+
+    #[test]
+    fn parse_repeated_carriage_returns() {
+        let data = "1\n00:00:00,000 --> 00:00:01,000\nA\n\n\
+                    2 \n00:00:02,000 --> 00:00:03,000\t\nB\n\
+                    3\n00:00:04,000 --> 00:00:05,000\n";
+        let expected = owned(&[(1, "A"), (2, "B"), (3, "")]);
+        for eol in ["\n", "\r\n", "\r\r\n", "\r\r\r\n"] {
+            let data = data.replace('\n', eol);
+            assert_eq!(expected, parse_texts(&data), "{data:?}");
+            // the last line may end with a CR instead
+            assert_eq!(expected, parse_texts(data.trim_end_matches('\n')));
+        }
+
+        let data = "1\r\r00:00:00,000 --> 00:00:01,000\nA";
+        let expected = Err(SrtError::ExpectedNewline { position: 1 });
+        assert_eq!(expected, Srt::try_parse(data));
     }
 
     #[test]
@@ -1153,6 +1206,8 @@ mod tests {
             "A\n2\n00:00:02,000 --> 00:00:03,000 B",
             "A\n2nd\n00:00:02,000 --> 00:00:03,000",
             "A\n 2\n00:00:02,000 --> 00:00:03,000",
+            "A\n99999999999999999999\n00:00:02,000 --> 00:00:03,000",
+            "A\n2\n00:00",
             "00:00:02,000 --> 00:00:03,000",
         ] {
             let data = format!("1\n00:00:00,000 --> 00:00:01,000\n{text}\n\n");
@@ -1191,6 +1246,32 @@ mod tests {
                         position: position + 14,
                     },
                 ),
+                (
+                    "2\n00:00:02,000 -- 00:00:03,000\nB",
+                    SrtError::ExpectedTimeSeparator {
+                        position: position + 14,
+                    },
+                ),
+                (
+                    "2\n 00:00:02,000 --> 00:00:03,000\nB",
+                    SrtError::InvalidTimestamp {
+                        position: position + 2,
+                    },
+                ),
+                (
+                    "2 \r\n-0:00:02,000 --> 00:00:03,000\nB",
+                    SrtError::InvalidTimestamp {
+                        position: position + 4,
+                    },
+                ),
+                (
+                    "99999999999999999999\n00:00:02,000 --> 00:00:03,000\nB",
+                    SrtError::InvalidSequenceNumber { position },
+                ),
+                // these are cut off
+                ("2\n00:00:02,000 --> 00:", SrtError::UnexpectedEof),
+                ("2\n00:00:02,000", SrtError::UnexpectedEof),
+                ("2\n00:", SrtError::UnexpectedEof),
             ] {
                 let data = format!("{data}{malformed}");
                 assert_eq!(Err(expected), Srt::try_parse(&data), "{data:?}");
@@ -1233,7 +1314,17 @@ mod tests {
             assert_eq!(expected.join("\n"), reparse_text(&text), "{text:?}");
         }
 
-        // this can't be taken for one, so nothing has to change
+        // line endings at the end of text are removed, so they don't make a difference
+        for eol in ["\r", "\r\r\n", "\n"] {
+            let text = format!("A\n{header}{eol}");
+            assert_eq!(format!("A\n {header}"), reparse_text(&text), "{text:?}");
+        }
+
+        // these can't be taken for one, so nothing has to change
+        for number in ["2nd", "99999999999999999999"] {
+            let text = format!("A\n{number}\n00:00:05,000 --> 00:00:06,000");
+            assert_eq!(text, reparse_text(&text));
+        }
         let text = "A\n2\n00:00:05,000 -> 00:00:06,000";
         assert_eq!(text, reparse_text(text));
     }

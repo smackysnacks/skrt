@@ -115,7 +115,7 @@ assert!(ts < ts2);
 
 SRT files consist of subtitle blocks separated by blank lines. Each block contains:
 
-1. A sequence number (positive integer)
+1. A sequence number, usually counting up from 1
 1. A timestamp line: HH:MM:SS,mmm --> HH:MM:SS,mmm
 1. One or more lines of text
 
@@ -133,13 +133,16 @@ This crate handles common real-world variations:
   fraction, so `00:00:01,5` is one and a half seconds.
 
 Blank lines end a subtitle only if another subtitle or the end of the file follows. Otherwise they're kept as part of the text,
-except that empty lines between the timestamps and the text are skipped. Any line that starts with a digit and contains `->` is
-taken for the timestamps of another subtitle there, even if it's malformed. Without a blank line before it, another subtitle is
-only recognized if its sequence number and timestamps are valid.
+except that empty lines between the timestamps and the text are skipped.
 
-Not every program accepts empty lines within a subtitle's text. If there are any, or a blank line would end the subtitle early,
+After a blank line, anything that resembles another subtitle is taken for one, so that it results in an error if it's malformed.
+That's the case if one of the next two lines starts with a digit and contains `->`, or if the next line is a number and the one
+after it contains `->` or starts with digits and a colon. Without a blank line before it, another subtitle is only recognized if
+its sequence number and timestamps are valid.
+
+Not every program accepts empty lines within a subtitle's text. If there are any, or anything else would end the subtitle early,
 `serialize` removes all blank lines from its text. If the text contains the sequence number and timestamps of another subtitle,
-`serialize` adds a space before the number, so that they aren't taken for one.
+`serialize` also adds a space before the number, so that they aren't taken for one.
 
 ## Development
 

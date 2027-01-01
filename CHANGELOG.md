@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Srt::try_parse` accepts timestamps with a single digit for hours, a period
   instead of a comma, or fewer than three digits after it. Those are a decimal
   fraction, so `00:00:01,5` is one and a half seconds.
+- `Srt::try_parse` accepts repeated carriage returns at the end of sequence
+  numbers and timestamps, like it already did at the end of text.
 - crates.io `categories` and `keywords` in the package metadata.
 
 ### Changed
@@ -26,9 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Srt::try_parse` reports `InvalidSequenceNumber` instead of `ExpectedNewline`
   when a sequence number is directly followed by other characters, such as when
   a subtitle has no sequence number and starts with its timestamps.
-- `Srt::try_parse` keeps blank lines as part of a subtitle's text, unless another
-  subtitle or the end of the input follows. Text after an empty line previously
-  failed with `InvalidSequenceNumber`.
+- `Srt::try_parse` keeps blank lines as part of a subtitle's text, unless the end
+  of the input follows, or anything that resembles another subtitle. Other text
+  after an empty line previously failed with `InvalidSequenceNumber`.
+- `Srt::try_parse` only reports `UnexpectedEof` if the input ends within something
+  that's valid so far. Otherwise it reports what's invalid, and where.
 - `Srt::serialize` adds a space before a line of a subtitle's text if it would
   otherwise start another subtitle, now that those don't need a blank line.
 - Parsing and serializing typical files takes about a quarter as much time.
@@ -53,8 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   text. Previously a single one became part of the text, and more than one
   failed with `InvalidSequenceNumber`.
 - `Srt::serialize` removes blank lines from a subtitle's text when any of them
-  is empty or would end the subtitle early, which previously produced files that
-  `Srt::try_parse` rejected.
+  is empty, or when anything would end the subtitle early, which previously
+  produced files that `Srt::try_parse` rejected.
 
 ## [0.1.1] - 2026-01-20
 

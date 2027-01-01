@@ -35,11 +35,10 @@ pub fn parse(mut srt: &str) -> Result<Vec<Subtitle<'_>>> {
         srt = &srt[len..];
 
         // time separator
-        let b = srt.as_bytes();
-        if b.len() < 5 {
+        if srt.len() < 5 && " --> ".starts_with(srt) {
             return Err(SrtError::UnexpectedEof);
         }
-        if !matches!(&b[0..5], b" --> ") {
+        if !srt.starts_with(" --> ") {
             return Err(SrtError::ExpectedTimeSeparator { position: pos(srt) });
         }
         srt = &srt[5..];
@@ -75,7 +74,16 @@ pub fn serialize(srt: &Srt<'_>) -> String {
 
 /// Parses the timestamp that `s` starts with, returning it and its length.
 fn parse_time(s: &str, position: usize) -> Result<(Timestamp, usize)> {
-    parse_valid_time(s).ok_or(if s.len() < 12 {
+    // the highest value of each digit, for both lengths of the hours
+    let is_incomplete = ["99:59:59,9", "9:59:59,9"].iter().any(|highest| {
+        let is_allowed = |(c, highest)| match highest {
+            b'0'..=b'9' => (b'0'..=highest).contains(&c),
+            b',' => c == b',' || c == b'.',
+            _ => c == highest,
+        };
+        s.len() < highest.len() && s.bytes().zip(highest.bytes()).all(is_allowed)
+    });
+    parse_valid_time(s).ok_or(if is_incomplete {
         SrtError::UnexpectedEof
     } else {
         SrtError::InvalidTimestamp { position }
@@ -104,33 +112,18 @@ fn parse_valid_time(s: &str) -> Option<(Timestamp, usize)> {
     Some((time.unwrap(), s.len() - rest.len() + digits))
 }
 
+/// Returns how much to skip to get to the next line, if the rest of this one is blank.
 fn newline_discard(s: &str, position: usize) -> Result<usize> {
-    let mut discard = 0;
-    let mut it = s.chars();
-    while let Some(c) = it.next() {
-        match c {
-            ' ' | '\t' => discard += 1,
-            '\r' => {
-                if let Some('\n') = it.next() {
-                    discard += 2;
-                    break;
-                }
-                return Err(SrtError::ExpectedNewline {
-                    position: position + discard,
-                });
-            }
-            '\n' => {
-                discard += 1;
-                break;
-            }
-            _ => {
-                return Err(SrtError::ExpectedNewline {
-                    position: position + discard,
-                });
-            }
-        }
+    let (line, rest) = s.split_once('\n').unwrap_or((s, ""));
+    let end = line.trim_end_matches('\r').trim_start_matches([' ', '\t']);
+    if end.is_empty() {
+        return Ok(s.len() - rest.len());
     }
-    Ok(discard)
+    // the whitespace is fine, but what's after it isn't
+    let whitespace = line.len() - line.trim_start_matches([' ', '\t']).len();
+    Err(SrtError::ExpectedNewline {
+        position: position + whitespace,
+    })
 }
 
 fn strip_prefix_bom(s: &str) -> &str {
@@ -180,27 +173,41 @@ fn resembles_timestamps(line: &str) -> bool {
     line.starts_with(|c: char| c.is_ascii_digit()) && line.contains("->")
 }
 
+fn is_number(line: &str) -> bool {
+    let digits = line.trim_end_matches([' ', '\t']);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Returns whether two lines resemble a sequence number and timestamps.
+///
+/// Like [`resembles_timestamps`], this is deliberately loose.
+fn resembles_header(number: &str, timestamps: &str) -> bool {
+    let has_hours = timestamps
+        .split_once(':')
+        .is_some_and(|(hours, _)| is_number(hours) && !hours.ends_with([' ', '\t']));
+    is_number(number) && (has_hours || timestamps.contains("->"))
+}
+
 /// Returns whether two lines are the sequence number and timestamps of a subtitle.
 fn is_header(number: &str, timestamps: &str) -> bool {
-    let number = number.trim_end_matches([' ', '\t']);
+    let is_valid_number = is_number(number) && number.trim_end().parse::<usize>().is_ok();
     let valid_timestamps = || {
         let (_, len) = parse_valid_time(timestamps)?;
         let rest = timestamps[len..].strip_prefix(" --> ")?;
         let (_, len) = parse_valid_time(rest)?;
         Some(is_blank(&rest[len..]))
     };
-    !number.is_empty()
-        && number.bytes().all(|b| b.is_ascii_digit())
-        && valid_timestamps() == Some(true)
+    is_valid_number && valid_timestamps() == Some(true)
 }
 
 /// Splits `s`, the input following a timestamp line, into the subtitle's text
 /// and the input following the blank lines that end it.
 ///
-/// Blank lines end the text only if another subtitle or the end of input follows.
-/// Otherwise they're kept as part of it, except that an empty line before any text
-/// is skipped. Another subtitle also ends the text without a blank line before it,
-/// but only if its sequence number and timestamps are valid.
+/// Blank lines end the text only if the end of input follows, or anything that
+/// resembles another subtitle. Otherwise they're kept as part of it, except that an
+/// empty line before any text is skipped. Another subtitle also ends the text
+/// without a blank line before it, but only if its sequence number and timestamps
+/// are valid.
 fn split_text(s: &str) -> (&str, &str) {
     let (first, found_empty) = skip_blank_lines(s);
     let text = if found_empty { first } else { s };
@@ -217,7 +224,10 @@ fn split_text(s: &str) -> (&str, &str) {
     let mut remaining = first;
     while !remaining.is_empty() {
         let (line, rest) = split_line(remaining);
-        if lines < 2 && resembles_timestamps(line) {
+        let next_line = split_line(rest).0;
+        if (lines < 2 && resembles_timestamps(line))
+            || (lines == 0 && resembles_header(line, next_line))
+        {
             return (&text[..blank_end], after);
         }
         if is_header(previous.0, line) {

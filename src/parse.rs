@@ -283,14 +283,10 @@ fn any_subtitle<O: Ops>(ops: O, original: &str, pos: usize) -> Result<(Subtitle<
     let pos = |remaining: &str| original.len() - remaining.len();
 
     // sequence number
-    let end = srt
-        .find(|c: char| !c.is_ascii_digit())
-        .filter(|&end| srt[end..].starts_with([' ', '\t', '\r', '\n']))
+    let (seq, len) = parse_seq(srt.as_bytes())
+        .filter(|&(_, len)| srt[len..].starts_with([' ', '\t', '\r', '\n']))
         .ok_or(SrtError::InvalidSequenceNumber { position: pos(srt) })?;
-    let seq = srt[..end]
-        .parse()
-        .map_err(|_| SrtError::InvalidSequenceNumber { position: pos(srt) })?;
-    srt = &srt[end..];
+    srt = &srt[len..];
     let discard = newline_discard(srt, pos(srt))?;
     srt = &srt[discard..];
 
@@ -299,14 +295,13 @@ fn any_subtitle<O: Ops>(ops: O, original: &str, pos: usize) -> Result<(Subtitle<
     srt = &srt[len..];
 
     // time separator
-    let b = srt.as_bytes();
-    if b.len() < 5 {
-        return Err(SrtError::UnexpectedEof);
-    }
-    if !matches!(&b[0..5], b" --> ") {
-        return Err(SrtError::ExpectedTimeSeparator { position: pos(srt) });
-    }
-    srt = &srt[5..];
+    srt = srt
+        .strip_prefix(TIME_SEPARATOR)
+        .ok_or(if TIME_SEPARATOR.starts_with(srt) {
+            SrtError::UnexpectedEof
+        } else {
+            SrtError::ExpectedTimeSeparator { position: pos(srt) }
+        })?;
 
     // time end
     let (end, len) = parse_time(srt, pos(srt))?;
@@ -325,12 +320,31 @@ fn any_subtitle<O: Ops>(ops: O, original: &str, pos: usize) -> Result<(Subtitle<
     Ok((subtitle, pos(srt) + text.next))
 }
 
+const TIME_SEPARATOR: &str = " --> ";
+
+/// Parses the sequence number that `b` starts with, returning it and its length.
+fn parse_seq(b: &[u8]) -> Option<(usize, usize)> {
+    let len = b.iter().take_while(|b| b.is_ascii_digit()).count();
+    let seq = b[..len].iter().try_fold(0_usize, |seq, b| {
+        seq.checked_mul(10)?.checked_add(usize::from(b - b'0'))
+    })?;
+    (len > 0).then_some((seq, len))
+}
+
 /// Parses the timestamp that `s` starts with, returning it and its length.
 fn parse_time(s: &str, position: usize) -> Result<(Timestamp, usize)> {
-    parse_valid_time(s.as_bytes()).ok_or(if s.len() < 12 {
-        SrtError::UnexpectedEof
-    } else {
-        SrtError::InvalidTimestamp { position }
+    parse_valid_time(s.as_bytes()).ok_or_else(|| {
+        // the input ended too early if there's any way to complete the timestamp
+        let is_incomplete = ["00:00:00,0", "0:00:00,0"].iter().any(|valid| {
+            valid
+                .get(s.len()..)
+                .is_some_and(|rest| parse_valid_time(format!("{s}{rest}").as_bytes()).is_some())
+        });
+        if is_incomplete {
+            SrtError::UnexpectedEof
+        } else {
+            SrtError::InvalidTimestamp { position }
+        }
     })
 }
 
@@ -372,33 +386,22 @@ fn parse_valid_time(b: &[u8]) -> Option<(Timestamp, usize)> {
     Some((time, len))
 }
 
+/// Returns the length of the line ending that `s` starts with, along with any
+/// whitespace before it. The end of the input counts as one too.
+///
+/// Like at the end of text, there may be any number of CRs.
 fn newline_discard(s: &str, position: usize) -> Result<usize> {
-    let mut discard = 0;
-    let mut it = s.chars();
-    while let Some(c) = it.next() {
-        match c {
-            ' ' | '\t' => discard += 1,
-            '\r' => {
-                if let Some('\n') = it.next() {
-                    discard += 2;
-                    break;
-                }
-                return Err(SrtError::ExpectedNewline {
-                    position: position + discard,
-                });
-            }
-            '\n' => {
-                discard += 1;
-                break;
-            }
-            _ => {
-                return Err(SrtError::ExpectedNewline {
-                    position: position + discard,
-                });
-            }
-        }
+    let line_ending = s.trim_start_matches([' ', '\t']);
+    let rest = line_ending.trim_start_matches('\r');
+    if let Some(rest) = rest.strip_prefix('\n') {
+        Ok(s.len() - rest.len())
+    } else if rest.is_empty() {
+        Ok(s.len())
+    } else {
+        Err(SrtError::ExpectedNewline {
+            position: position + s.len() - line_ending.len(),
+        })
     }
-    Ok(discard)
 }
 
 /// Where a subtitle's text is within the input that follows its timestamps.
@@ -411,10 +414,11 @@ pub(crate) struct Text {
 
 /// Finds a subtitle's text in `b`, the input that follows a line of timestamps.
 ///
-/// Blank lines end the text only if another subtitle or the end of input follows.
-/// Otherwise they're kept as part of it, except that an empty line before any text
-/// is skipped. Another subtitle also ends the text without a blank line before it,
-/// but only if its sequence number and timestamps are valid.
+/// Blank lines end the text only if the end of input follows, or anything that
+/// resembles another subtitle. Otherwise they're kept as part of it, except that an
+/// empty line before any text is skipped. Another subtitle also ends the text
+/// without a blank line before it, but only if its sequence number and timestamps
+/// are valid.
 ///
 /// This looks at a whole block at a time. Only lines that start with a digit can
 /// show that the text has ended before them, which [`find_previous_end`] checks.
@@ -484,43 +488,72 @@ pub(crate) fn find_text<O: Ops>(ops: O, b: &[u8]) -> Text {
 }
 
 /// Returns where the text ended and the next subtitle starts, if the line at
-/// `line` shows that there is one.
+/// `line`, which starts with a digit, shows that there is one.
 ///
-/// That's if it resembles timestamps, and one of the two lines before it is blank.
-/// This is deliberately loose, so that a malformed subtitle is reported as an
-/// error instead of being taken for the previous one's text. Without a blank line,
-/// it's only another subtitle if [`is_header`] returns true.
+/// After a blank line, that's deliberately loose, so that a malformed subtitle is
+/// reported as an error instead of being taken for the previous one's text. It's
+/// enough if one of the next two lines resembles timestamps, or if the first one is
+/// a number and the second one has anything in common with timestamps.
+///
+/// Without a blank line, it's only another subtitle if [`is_header`] returns true.
 #[inline(never)]
 fn find_previous_end(b: &[u8], line: usize) -> Option<(usize, usize)> {
-    let contents = b[line..].split(|&b| b == b'\n').next()?;
-    if !contents.windows(2).any(|pair| pair == b"->") {
-        return None;
+    let end_before = |next: usize| Some((trim_blank_lines(b, next), next));
+    let previous = start_of_line(b, line.checked_sub(1)?);
+    let is_after_blank = is_blank(&b[previous..line - 1]);
+
+    let contents = line_at(b, line);
+    if !contains_arrow(contents) {
+        let digits = contents.iter().take_while(|b| b.is_ascii_digit()).count();
+        let is_number = is_after_blank && is_blank(&contents[digits..]);
+        let is_subtitle = is_number
+            && b.get(line + contents.len() + 1..).is_some_and(|rest| {
+                let next = line_at(rest, 0);
+                contains_arrow(next) || starts_with_hours(next)
+            });
+        return if is_subtitle { end_before(line) } else { None };
     }
 
-    let previous = start_of_line(b, line.checked_sub(1)?);
-    if is_blank(&b[previous..line - 1]) {
-        return Some((trim_blank_lines(b, line), line));
+    if is_after_blank {
+        return end_before(line);
     }
-    let blank_before_previous = previous
+    let is_previous_after_blank = previous
         .checked_sub(1)
         .is_some_and(|end| is_blank(&b[start_of_line(b, end)..end]));
-    if blank_before_previous || is_header(&b[previous..line - 1], contents) {
-        return Some((trim_blank_lines(b, previous), previous));
+    if is_previous_after_blank || is_header(&b[previous..line - 1], contents) {
+        return end_before(previous);
     }
     None
 }
 
+/// Returns the line that starts at `pos`, without its LF.
+fn line_at(b: &[u8], pos: usize) -> &[u8] {
+    let rest = &b[pos..];
+    let len = rest.iter().position(|&b| b == b'\n');
+    &rest[..len.unwrap_or(rest.len())]
+}
+
+fn contains_arrow(line: &[u8]) -> bool {
+    line.windows(2).any(|pair| pair == b"->")
+}
+
+/// Returns whether `line` starts with digits and a colon, like a timestamp.
+fn starts_with_hours(line: &[u8]) -> bool {
+    let digits = line.iter().take_while(|b| b.is_ascii_digit()).count();
+    digits > 0 && line.get(digits) == Some(&b':')
+}
+
 /// Returns whether two lines, without their LFs, are the sequence number and
-/// timestamps of a subtitle.
+/// timestamps of a subtitle, so that [`any_subtitle`] accepts them.
 pub(crate) fn is_header(number: &[u8], timestamps: &[u8]) -> bool {
-    let digits = number.iter().take_while(|b| b.is_ascii_digit()).count();
-    let valid_timestamps = || {
-        let (_, len) = parse_valid_time(timestamps)?;
-        let rest = timestamps[len..].strip_prefix(b" --> ")?;
-        let (_, len) = parse_valid_time(rest)?;
-        Some(is_blank(&rest[len..]))
+    let is_valid = || {
+        let (_, len) = parse_seq(number)?;
+        let (_, start_len) = parse_valid_time(timestamps)?;
+        let rest = timestamps[start_len..].strip_prefix(TIME_SEPARATOR.as_bytes())?;
+        let (_, end_len) = parse_valid_time(rest)?;
+        Some(is_blank(&number[len..]) && is_blank(&rest[end_len..]))
     };
-    digits > 0 && is_blank(&number[digits..]) && valid_timestamps() == Some(true)
+    is_valid() == Some(true)
 }
 
 /// Returns the start of the line that contains `pos`, or ends there.
