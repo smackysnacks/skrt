@@ -92,7 +92,8 @@ impl PossibleEnds {
 
     /// Returns the next positions in `b`, or `None` if all of it was searched.
     ///
-    /// This may skip positions before `start`, but doesn't always.
+    /// This may leave out positions before `start`, but doesn't have to. The last
+    /// position may also be included twice, since avoiding that is slower.
     #[inline(always)]
     fn next_batch<O: Ops>(&mut self, ops: O, b: &[u8], start: usize) -> Option<&[usize]> {
         let mut searched = self.searched.max(start);
