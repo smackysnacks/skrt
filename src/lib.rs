@@ -376,7 +376,9 @@ impl PartialOrd for Timestamp {
 
 impl Display for Timestamp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // formatting padded numbers with `write!` is several times slower
+        // formatting padded numbers with `write!` is several times slower. This
+        // deliberately doesn't share code with the serializer, since the tests compare
+        // the timestamps that it writes to these
         let digit = |n: u16| b'0' + (n % 10) as u8;
         let ascii = [
             digit(self.hours / 10),
