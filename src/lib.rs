@@ -826,7 +826,11 @@ fn strip_prefix_bom(s: &str) -> &str {
 /// Every trailing CR is dropped, not just the one in a CRLF. If text could end
 /// with a CR, serializing it would turn that into part of a CRLF.
 fn split_line(s: &str) -> (&str, &str) {
-    let (line, rest) = s.split_once('\n').unwrap_or((s, ""));
+    // lines are short enough for this to be faster than `split_once`
+    let (line, rest) = match s.bytes().position(|b| b == b'\n') {
+        Some(end) => (&s[..end], &s[end + 1..]),
+        None => (s, ""),
+    };
     (line.trim_end_matches('\r'), rest)
 }
 
@@ -838,7 +842,7 @@ fn is_blank(line: &str) -> bool {
 /// the skipped lines was empty, as opposed to containing only whitespace.
 fn skip_blank_lines(mut s: &str) -> (&str, bool) {
     let mut found_empty = false;
-    while !s.is_empty() {
+    while s.starts_with([' ', '\t', '\r', '\n']) {
         // only look at the start of the line, since most lines aren't blank
         let end = s.trim_start_matches([' ', '\t']).trim_start_matches('\r');
         let rest = match end.strip_prefix('\n') {
@@ -852,18 +856,12 @@ fn skip_blank_lines(mut s: &str) -> (&str, bool) {
     (s, found_empty)
 }
 
-/// Returns whether `s` looks like the start of a subtitle, which is when its
-/// first or second line resembles a pair of timestamps.
+/// Returns whether `line` resembles a pair of timestamps.
 ///
 /// This is deliberately loose, so that a malformed subtitle is reported as an
 /// error instead of being taken for the previous one's text.
-fn starts_subtitle(s: &str) -> bool {
-    let (first, rest) = split_line(s);
-    let (second, _) = split_line(rest);
-
-    [first, second]
-        .iter()
-        .any(|line| line.starts_with(|c: char| c.is_ascii_digit()) && line.contains("->"))
+fn resembles_timestamps(line: &str) -> bool {
+    line.starts_with(|c: char| c.is_ascii_digit()) && line.contains("->")
 }
 
 /// Splits `s`, the input following a timestamp line, into the subtitle's text
@@ -875,25 +873,36 @@ fn starts_subtitle(s: &str) -> bool {
 /// - A line of only whitespace may be a way to display an empty line, and is
 ///   kept as part of the text.
 fn split_text(s: &str) -> (&str, &str) {
-    let (after, found_empty) = skip_blank_lines(s);
-    if after.is_empty() || (after.len() < s.len() && starts_subtitle(after)) {
-        return ("", after);
-    }
+    let (mut remaining, found_empty) = skip_blank_lines(s);
+    let text = if found_empty { remaining } else { s };
 
-    let text = if found_empty { after } else { s };
+    // Ambiguous blank lines turn out to have ended the text if either of the two
+    // lines after them, a sequence number and timestamps, resembles the latter.
+    let mut end = 0;
+    let mut after = remaining;
+    let mut undecided_lines = if remaining.len() < s.len() { 2 } else { 0 };
 
-    let mut remaining = after;
-    loop {
+    while !remaining.is_empty() {
         let (line, rest) = split_line(remaining);
-        let end = text.len() - remaining.len() + line.len();
-
-        let (after, found_empty) = skip_blank_lines(rest);
-        let found_blank = after.len() < rest.len();
-        if after.is_empty() || found_empty || (found_blank && starts_subtitle(after)) {
-            return (&text[..end], after);
+        if undecided_lines > 0 {
+            if resembles_timestamps(line) {
+                return (&text[..end], after);
+            }
+            undecided_lines -= 1;
         }
-        remaining = after;
+
+        let line_end = text.len() - remaining.len() + line.len();
+        let (next, found_empty) = skip_blank_lines(rest);
+        if found_empty || next.is_empty() {
+            return (&text[..line_end], next);
+        }
+        if next.len() < rest.len() {
+            (end, after, undecided_lines) = (line_end, next, 2);
+        }
+        remaining = next;
     }
+
+    ("", remaining)
 }
 
 /// Appends subtitle text to `out`, removing all blank lines if any of them would
