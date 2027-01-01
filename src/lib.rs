@@ -325,11 +325,24 @@ impl PartialOrd for Timestamp {
 
 impl Display for Timestamp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{:02}:{:02}:{:02},{:03}",
-            self.hours, self.minutes, self.seconds, self.milliseconds
-        )
+        // formatting padded numbers with `write!` takes up most of the time spent
+        // serializing, so write the digits directly
+        let digit = |n: u16| b'0' + (n % 10) as u8;
+        let ascii = [
+            digit(self.hours / 10),
+            digit(self.hours),
+            b':',
+            digit(self.minutes / 10),
+            digit(self.minutes),
+            b':',
+            digit(self.seconds / 10),
+            digit(self.seconds),
+            b',',
+            digit(self.milliseconds / 100),
+            digit(self.milliseconds / 10),
+            digit(self.milliseconds),
+        ];
+        f.write_str(std::str::from_utf8(&ascii).map_err(|_| fmt::Error)?)
     }
 }
 
