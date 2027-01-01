@@ -232,16 +232,19 @@ impl<'a> Subtitle<'a> {
     ///
     /// Sequence numbers start at 1 and increment for each subtitle, though parsed files may have
     /// gaps or non-sequential numbering.
+    #[must_use]
     pub fn seq(&self) -> usize {
         self.seq
     }
 
     /// Returns the start timestamp of this subtitle.
+    #[must_use]
     pub fn start(&self) -> Timestamp {
         self.start
     }
 
     /// Returns the end timestamp of this subtitle.
+    #[must_use]
     pub fn end(&self) -> Timestamp {
         self.end
     }
@@ -250,6 +253,7 @@ impl<'a> Subtitle<'a> {
     ///
     /// The text may contain newlines for multi-line subtitles and may
     /// include formatting tags like `<i>` or `<b>`.
+    #[must_use]
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -344,23 +348,17 @@ impl Timestamp {
     /// let ts = Timestamp::from_millis(3661001).unwrap();
     /// assert_eq!("01:01:01,001", ts.to_string());
     /// ```
-    pub fn from_millis(mut millis: u64) -> Result<Self> {
-        let hours = millis / (3_600_000);
-        millis -= hours * 3_600_000;
-        let minutes = millis / (60_000);
-        millis -= minutes * 60_000;
-        let seconds = millis / 1_000;
-        millis -= seconds * 1_000;
-
-        if hours > 99 {
-            return Err(SrtError::TimestampOutOfRange);
-        }
+    pub fn from_millis(millis: u64) -> Result<Self> {
+        let hours = u16::try_from(millis / 3_600_000)
+            .ok()
+            .filter(|&hours| hours <= 99)
+            .ok_or(SrtError::TimestampOutOfRange)?;
 
         Ok(Timestamp {
-            hours: hours as u16,
-            minutes: minutes as u16,
-            seconds: seconds as u16,
-            milliseconds: millis as u16,
+            hours,
+            minutes: (millis / 60_000 % 60) as u16,
+            seconds: (millis / 1_000 % 60) as u16,
+            milliseconds: (millis % 1_000) as u16,
         })
     }
 
@@ -374,11 +372,12 @@ impl Timestamp {
     /// let ts = Timestamp::from_millis(12345).unwrap();
     /// assert_eq!(12345, ts.to_millis());
     /// ```
+    #[must_use]
     pub fn to_millis(&self) -> u64 {
-        self.hours as u64 * 3_600_000
-            + self.minutes as u64 * 60_000
-            + self.seconds as u64 * 1_000
-            + self.milliseconds as u64
+        u64::from(self.hours) * 3_600_000
+            + u64::from(self.minutes) * 60_000
+            + u64::from(self.seconds) * 1_000
+            + u64::from(self.milliseconds)
     }
 
     /// Returns a new timestamp shifted by the given number of milliseconds.
@@ -409,18 +408,13 @@ impl Timestamp {
     /// assert_eq!(3000, earlier.to_millis());
     /// ```
     pub fn shift_millis(&self, millis: i64) -> Result<Timestamp> {
-        let t1 = self.to_millis() as i64;
+        let current = i64::try_from(self.to_millis()).map_err(|_| SrtError::TimestampOverflow)?;
+        let shifted = current
+            .checked_add(millis)
+            .ok_or(SrtError::TimestampOverflow)?;
+        let shifted = u64::try_from(shifted).map_err(|_| SrtError::NegativeTimestamp)?;
 
-        let t2 = match t1.checked_add(millis) {
-            Some(t) => t,
-            None => return Err(SrtError::TimestampOverflow),
-        };
-
-        if t2 < 0 {
-            return Err(SrtError::NegativeTimestamp);
-        }
-
-        Timestamp::from_millis(t2 as u64)
+        Timestamp::from_millis(shifted)
     }
 }
 
@@ -435,6 +429,7 @@ impl<'a> Srt<'a> {
     /// let srt = Srt::new();
     /// assert!(srt.subtitles().is_empty());
     /// ```
+    #[must_use]
     pub fn new() -> Srt<'a> {
         Srt {
             subtitles: Vec::new(),
@@ -455,6 +450,7 @@ impl<'a> Srt<'a> {
     ///     println!("{}: {}", sub.start(), sub.text());
     /// }
     /// ```
+    #[must_use]
     pub fn subtitles(&self) -> &[Subtitle<'a>] {
         &self.subtitles
     }
@@ -697,6 +693,7 @@ impl<'a> Srt<'a> {
     /// assert!(output.contains("00:00:01,000 --> 00:00:02,000"));
     /// assert!(output.contains("Hello, world!"));
     /// ```
+    #[must_use]
     pub fn serialize(&self) -> String {
         let mut s = String::new();
 
@@ -776,13 +773,14 @@ fn parse_time(s: &str, position: usize) -> Result<Timestamp> {
         return Err(SrtError::InvalidTimestamp { position });
     }
 
+    // every position read here was checked to be an ASCII digit above
+    let digit = |i: usize| u16::from(b[i] - b'0');
+
     Ok(Timestamp {
-        hours: (b[0] as u16 - b'0' as u16) * 10 + (b[1] as u16 - b'0' as u16),
-        minutes: (b[3] as u16 - b'0' as u16) * 10 + (b[4] as u16 - b'0' as u16),
-        seconds: (b[6] as u16 - b'0' as u16) * 10 + (b[7] as u16 - b'0' as u16),
-        milliseconds: (b[9] as u16 - b'0' as u16) * 100
-            + (b[10] as u16 - b'0' as u16) * 10
-            + (b[11] as u16 - b'0' as u16),
+        hours: digit(0) * 10 + digit(1),
+        minutes: digit(3) * 10 + digit(4),
+        seconds: digit(6) * 10 + digit(7),
+        milliseconds: digit(9) * 100 + digit(10) * 10 + digit(11),
     })
 }
 
@@ -826,7 +824,7 @@ mod tests {
     #[test]
     fn parse_empty_input() {
         let srt = Srt::try_parse("").unwrap();
-        assert!(srt.subtitles.is_empty());
+        assert_eq!(srt.subtitles, []);
     }
 
     #[test]
@@ -935,7 +933,7 @@ mod tests {
     #[test]
     fn srt_new_is_empty() {
         let srt = Srt::new();
-        assert!(srt.subtitles.is_empty());
+        assert_eq!(srt.subtitles, []);
     }
 
     #[test]
@@ -1048,7 +1046,7 @@ mod tests {
 
     #[test]
     fn timestamp_from_millis() {
-        let ts = Timestamp::from_millis(177428182).unwrap();
+        let ts = Timestamp::from_millis(177_428_182).unwrap();
 
         assert_eq!(
             Timestamp {
@@ -1063,7 +1061,7 @@ mod tests {
 
     #[test]
     fn timestamp_from_millis_overflow() {
-        let ts = Timestamp::from_millis(9999999999999999);
+        let ts = Timestamp::from_millis(9_999_999_999_999_999);
         assert!(ts.is_err());
     }
 
@@ -1076,7 +1074,7 @@ mod tests {
             milliseconds: 182,
         };
 
-        assert_eq!(177428182, ts.to_millis());
+        assert_eq!(177_428_182, ts.to_millis());
     }
 
     #[test]
@@ -1087,7 +1085,7 @@ mod tests {
         assert_eq!(12344, t1.shift_millis(-1).unwrap().to_millis());
         assert_eq!(0, t1.shift_millis(-12345).unwrap().to_millis());
         assert!(t1.shift_millis(-12346).is_err());
-        assert!(t1.shift_millis(9999999999999999).is_err());
+        assert!(t1.shift_millis(9_999_999_999_999_999).is_err());
         assert!(t1.shift_millis(i64::MAX).is_err());
     }
 
@@ -1095,15 +1093,19 @@ mod tests {
     fn timestamp_ordering() {
         assert!(Timestamp::from_millis(0).unwrap() < Timestamp::from_millis(1).unwrap());
         assert!(Timestamp::from_millis(1).unwrap() > Timestamp::from_millis(0).unwrap());
-        assert!(Timestamp::from_millis(1).unwrap() == Timestamp::from_millis(1).unwrap());
-        assert!(
-            Timestamp::from_millis(1234567).unwrap() < Timestamp::from_millis(1234568).unwrap()
+        assert_eq!(
+            Timestamp::from_millis(1).unwrap(),
+            Timestamp::from_millis(1).unwrap()
         );
         assert!(
-            Timestamp::from_millis(1234568).unwrap() > Timestamp::from_millis(1234567).unwrap()
+            Timestamp::from_millis(1_234_567).unwrap() < Timestamp::from_millis(1_234_568).unwrap()
         );
         assert!(
-            Timestamp::from_millis(1234568).unwrap() == Timestamp::from_millis(1234568).unwrap()
+            Timestamp::from_millis(1_234_568).unwrap() > Timestamp::from_millis(1_234_567).unwrap()
+        );
+        assert_eq!(
+            Timestamp::from_millis(1_234_568).unwrap(),
+            Timestamp::from_millis(1_234_568).unwrap()
         );
     }
 
@@ -1119,7 +1121,7 @@ mod tests {
         );
         assert_eq!(
             "49:17:08,182",
-            Timestamp::from_millis(177428182).unwrap().to_string()
+            Timestamp::from_millis(177_428_182).unwrap().to_string()
         );
     }
 

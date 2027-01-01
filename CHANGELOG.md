@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Lowered the minimum supported Rust version (MSRV) from 1.85.1 to 1.85.0.
+- Marked the `Subtitle` getters, `Timestamp::to_millis`, `Srt::new`,
+  `Srt::subtitles`, and `Srt::serialize` as `#[must_use]`, so discarding their
+  results now produces a warning.
+
+### Removed
+
+- `homepage` from the package metadata, which duplicated `repository`.
 
 ## [0.1.1] - 2026-01-20
 

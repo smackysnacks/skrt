@@ -5,7 +5,6 @@ version = "0.1.1"
 edition = "2024"
 authors = ["Mack Stump <mack@mackstump.com>"]
 rust-version = "1.85.0"
-homepage = "https://github.com/smackysnacks/skrt"
 repository = "https://github.com/smackysnacks/skrt"
 documentation = "https://docs.rs/skrt/"
 license = "MIT"
