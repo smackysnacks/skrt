@@ -107,7 +107,8 @@ fn first_subtitle(srt: &str) -> usize {
 #[cold]
 #[inline(never)]
 fn reserve(subtitles: &mut Vec<Subtitle<'_>>, pos: usize, len: usize) {
-    let average = pos / (subtitles.len() + 1);
+    // subtitles are never this short, but dividing by zero would panic
+    let average = (pos / (subtitles.len() + 1)).max(1);
     let remaining = (len - pos) / average + 2;
     let _ = subtitles.try_reserve(remaining.min(16 * subtitles.len()).max(4));
 }
