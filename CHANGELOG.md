@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Srt::try_parse` reports `InvalidSequenceNumber` instead of `ExpectedNewline`
   when a sequence number is directly followed by other characters, such as when
   a subtitle has no sequence number and starts with its timestamps.
-- Parsing and serializing typical files takes about half as much time.
+- Parsing and serializing typical files takes about a quarter as much time.
 
 ### Removed
 
