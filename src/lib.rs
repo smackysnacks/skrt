@@ -1008,6 +1008,18 @@ mod tests {
     }
 
     #[test]
+    fn parse_reserves_reasonable_capacity() {
+        // the first few are much shorter than the average
+        let mut data = "1\n0:00:00,0 --> 0:00:00,0\n".repeat(5);
+        data.push_str("6\n00:00:00,000 --> 00:00:01,000\n");
+        data.push_str(&"A".repeat(1_000_000));
+        data.push_str("\n\n");
+        let srt = Srt::try_parse(&data).unwrap().subtitles;
+        assert_eq!(6, srt.len());
+        assert!(srt.capacity() <= 100, "{}", srt.capacity());
+    }
+
+    #[test]
     fn parse_extra_blank_lines() {
         let a = "1\n00:00:00,000 --> 00:00:01,000\nA";
         let b = "2\n00:00:02,000 --> 00:00:03,000\nB";

@@ -101,13 +101,15 @@ fn first_subtitle(srt: &str) -> usize {
 
 /// Makes room for more subtitles, assuming that the remaining ones are about as
 /// long as the previous ones.
+///
+/// That may be far too many, so this is limited by how many there were so far. It
+/// also isn't a reason to fail if there's not enough memory for them.
 #[cold]
 #[inline(never)]
 fn reserve(subtitles: &mut Vec<Subtitle<'_>>, pos: usize, len: usize) {
     let average = pos / (subtitles.len() + 1);
     let remaining = (len - pos) / average + 2;
-    // the first one isn't enough to go by
-    subtitles.reserve(if subtitles.is_empty() { 4 } else { remaining });
+    let _ = subtitles.try_reserve(remaining.min(16 * subtitles.len()).max(4));
 }
 
 /// The most bytes that precede the end of the arrow between the timestamps of a
