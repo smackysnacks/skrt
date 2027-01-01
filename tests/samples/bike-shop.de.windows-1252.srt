@@ -1,0 +1,37 @@
+1
+00:00:01,100 --> 00:00:03,500
+Hallo. Mein Hinterreifen verliert Luft.
+
+2
+00:00:03,800 --> 00:00:06,200
+Schauen wir mal. Seit wann ist das so?
+
+3
+00:00:06,500 --> 00:00:07,900
+Seit letztem Dienstag.
+
+4
+00:00:07,900 --> 00:00:10,700
+Morgens pumpe ich ihn auf,
+mittags ist er wieder platt.
+
+5
+00:00:11,000 --> 00:00:13,800
+Schleichender Platten. Wohl ein Dorn im Profil.
+
+6
+00:00:14,100 --> 00:00:16,100
+Können Sie ihn <i>heute</i> reparieren?
+
+7
+00:00:16,400 --> 00:00:19,000
+Klar. Ein neuer Schlauch & Flickzeug: 14 Dollar.
+
+8
+00:00:19,300 --> 00:00:21,700
+Da ist es. Ein winziges Stück Glas.
+
+9
+00:00:22,000 --> 00:00:27,900
+- Kommen Sie in zwanzig Minuten wieder.
+- Danke! Ich hole nebenan Kaffee.

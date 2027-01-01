@@ -1,0 +1,53 @@
+﻿1
+00:00:01,100 --> 00:00:03,500
+Hallo. Mein Hinterreifen verliert Luft.
+<font color="#ffe36e">Hi. My back tire keeps going flat.</font>
+
+2
+00:00:03,800 --> 00:00:06,200
+Schauen wir mal. Seit wann ist das so?
+<font color="#ffe36e">Let's have a look. When did it start?</font>
+
+3
+00:00:06,500 --> 00:00:07,900
+Seit letztem Dienstag.
+<font color="#ffe36e">Last Tuesday. I pump it up every morning, and by lunch it's soft again.</font>
+
+4
+00:00:07,900 --> 00:00:10,700
+Morgens pumpe ich ihn auf, mittags ist er wieder platt.
+<font color="#ffe36e">Last Tuesday. I pump it up every morning, and by lunch it's soft again.</font>
+
+5
+00:00:11,000 --> 00:00:13,800
+Schleichender Platten. Wohl ein Dorn im Profil.
+<font color="#ffe36e">Slow leak. Probably a thorn in the tread.</font>
+
+6
+00:00:14,100 --> 00:00:16,100
+Können Sie ihn heute reparieren?
+<font color="#ffe36e">Can you fix it today?</font>
+
+7
+00:00:16,400 --> 00:00:19,000
+Klar. Ein neuer Schlauch & Flickzeug: 14 Dollar.
+<font color="#ffe36e">Sure. A new tube & a patch kit: $14.</font>
+
+8
+00:00:19,300 --> 00:00:21,700
+Da ist es. Ein winziges Stück Glas.
+<font color="#ffe36e">Here it is. A tiny piece of glass.</font>
+
+9
+00:00:22,000 --> 00:00:24,900
+- Kommen Sie in zwanzig Minuten wieder. - Danke! Ich hole nebenan Kaffee.
+<font color="#ffe36e">Come back in twenty minutes and it'll be ready.</font>
+
+10
+00:00:24,900 --> 00:00:25,200
+- Kommen Sie in zwanzig Minuten wieder. - Danke! Ich hole nebenan Kaffee.
+
+11
+00:00:25,200 --> 00:00:27,900
+- Kommen Sie in zwanzig Minuten wieder. - Danke! Ich hole nebenan Kaffee.
+<font color="#ffe36e">Thanks! I'll grab a coffee next door.</font>

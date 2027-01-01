@@ -1,0 +1,2 @@
+# keep the line endings of samples exactly as they are
+/tests/samples/** -text

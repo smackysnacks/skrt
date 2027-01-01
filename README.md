@@ -146,6 +146,11 @@ save a baseline there with `just bench --save-baseline before`, then run `just b
 To measure the `simd` feature, run `cargo bench --manifest-path bench/Cargo.toml --features simd`. If your Cargo configuration sets `target-cpu=native`, override it with
 `RUSTFLAGS="-C target-cpu=x86-64"` to measure what users of the library get by default.
 
+### Sample Files
+
+`tests/samples` contains SRT files that must all parse. The tests pick up any that are added there automatically. Files can be
+UTF-8 or UTF-16. Any other encoding works too, but its non-ASCII characters are replaced before parsing.
+
 ### Fuzz Testing
 
 Install cargo-fuzz with `cargo +nightly install cargo-fuzz`, then `cd fuzz && cargo +nightly fuzz run -j $(grep -c processor /proc/cpuinfo) parse_srt`.

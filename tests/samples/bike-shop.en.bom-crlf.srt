@@ -1,0 +1,38 @@
+﻿1
+00:00:01,000 --> 00:00:03,400
+Hi. My back tire keeps going flat.
+
+2
+00:00:03,700 --> 00:00:06,100
+Let's have a look.
+When did it start?
+
+3
+00:00:06,400 --> 00:00:10,600
+Last Tuesday. I pump it up every morning,
+and by lunch it's soft again.
+
+4
+00:00:10,900 --> 00:00:13,700
+Slow leak. Probably a thorn in the tread.
+
+5
+00:00:14,000 --> 00:00:16,000
+Can you fix it <i>today</i>?
+
+6
+00:00:16,300 --> 00:00:18,900
+Sure. A new tube & a patch kit: $14.
+
+7
+00:00:19,200 --> 00:00:21,600
+Here it is. A tiny piece of glass.
+
+8
+00:00:21,900 --> 00:00:24,900
+Come back in twenty minutes
+and it'll be ready.
+
+9
+00:00:25,200 --> 00:00:27,800
+Thanks! I'll grab a coffee next door.
