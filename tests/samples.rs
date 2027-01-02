@@ -3,7 +3,8 @@
 //!
 //! There's no need to list new ones anywhere:
 //! - The ones in `samples` must parse.
-//! - The ones in `invalid` must not.
+//! - The ones in `invalid` must not. The text file next to each of them contains the
+//!   description of the error.
 //! - The ones in `merged` contain something malformed that's taken for text, because
 //!   there's no empty line before it. So there isn't any error, and the text file next
 //!   to each of them lists the subtitles instead.
@@ -94,7 +95,7 @@ fn samples() {
 
 #[test]
 fn invalid() {
-    check_all("tests/invalid", |_, input| {
+    check_all("tests/invalid", |path, input| {
         let Err(err) = Srt::try_parse(input) else {
             return Err("parsed, but shouldn't have".into());
         };
@@ -102,7 +103,7 @@ fn invalid() {
         if expected != Err(err.clone()) {
             return Err(format!("{err:?}, but the reference returned {expected:?}"));
         }
-        Ok(())
+        check_text_file(path, &(err.describe(input) + "\n"))
     });
 }
 

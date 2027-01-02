@@ -13,7 +13,7 @@ A fast, zero-copy parser and serializer for SubRip Text (SRT) subtitle files in 
 - Flexible input handling - Supports LF and CRLF line endings, optional UTF-8 BOM, trailing whitespace, extra blank lines, and missing final newlines
 - Shift timestamps forward or backward with millisecond precision
 - Create subtitle files programmatically
-- Detailed error reporting
+- Detailed error reporting, with the line, column and reason
 
 ## Installation
 
@@ -54,6 +54,26 @@ let srt = Srt::try_parse(data).unwrap();
 for subtitle in srt.iter() {
     println!("[{}] {}", subtitle.start(), subtitle.text());
 }
+```
+
+### Reporting errors
+
+Most parse errors contain the byte offset of what's invalid. To show them to users, `describe` finds the line and the reason:
+
+```rust
+use skrt::Srt;
+
+let data = "1\n00:00:01,000 --> 00:75:02,000\nHello\n";
+
+if let Err(err) = Srt::try_parse(data) {
+    eprintln!("{}", err.describe(data));
+}
+```
+
+```text
+line 2, column 21: invalid timestamp: minutes must be below 60
+  00:00:01,000 --> 00:75:02,000
+                      ^
 ```
 
 ### Building subtitles programmatically
@@ -158,7 +178,7 @@ To measure the `simd` feature, run `cargo bench --manifest-path bench/Cargo.toml
 The tests pick up any SRT files that are added to these directories automatically:
 
 - `tests/samples`: files that must parse
-- `tests/invalid`: files that must not parse
+- `tests/invalid`: malformed files. The text file next to each of them contains the output of `describe`.
 - `tests/merged`: malformed files that parse anyway, because what's wrong with them can't be told apart from text. The text file next
   to each of them lists the subtitles.
 

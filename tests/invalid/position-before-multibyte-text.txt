@@ -1,0 +1,3 @@
+line 2, column 31: expected newline: found 'К' after the timestamps
+  00:00:04,000 --> 00:00:06,500 Как спалось? おはよう ☕️
+                                ^

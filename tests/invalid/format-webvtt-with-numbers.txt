@@ -1,0 +1,3 @@
+line 1, column 1: invalid sequence number: this is a WebVTT file instead of an SRT file
+  WEBVTT
+  ^

@@ -1,0 +1,3 @@
+line 5, column 3: expected newline: the timestamps must be on the next line
+  2 00:00:04,000 --> 00:00:06,500
+    ^

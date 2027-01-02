@@ -1,0 +1,3 @@
+line 2, column 6: invalid timestamp: it must have hours, minutes and seconds
+  00:01.000 --> 00:03.500
+       ^

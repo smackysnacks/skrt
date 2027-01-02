@@ -71,6 +71,12 @@ fn parses_like_the_reference() {
             reference::fields(&parsed),
             "{input:?}"
         );
+        if let Err(err) = parsed {
+            // it's the kind of error and the reason, which must always be found
+            let description = err.describe(&input);
+            let first_line = description.lines().next().unwrap();
+            assert!(first_line.split(": ").count() >= 3, "{first_line:?}");
+        }
     }
     // make sure that this doesn't only compare errors
     assert!(valid > 4_000, "only {valid} inputs were valid");

@@ -1,0 +1,3 @@
+line 5, column 3: expected newline: found '-' after the number
+  2 - ANNA
+    ^

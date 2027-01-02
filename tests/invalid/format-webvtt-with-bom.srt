@@ -1,0 +1,5 @@
+﻿WEBVTT - Breakfast
+
+1
+00:01.000 --> 00:03.500
+Good morning!

@@ -1,0 +1,3 @@
+line 6, column 1: invalid timestamp: expected a digit, but found '٠'
+  ٠٠:٠٠:٠٤,٠٠٠ --> 00:00:06,500
+  ^

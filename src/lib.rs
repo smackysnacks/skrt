@@ -78,6 +78,7 @@
 
 #![warn(rust_2018_idioms)]
 
+mod describe;
 mod ops;
 mod parse;
 mod portable;
@@ -116,8 +117,9 @@ macro_rules! return_with_ops {
 /// Error type for SRT parsing and manipulation operations.
 ///
 /// Errors that include a `position` field report the byte offset into the
-/// original input string where the error occurred. This is useful for
-/// displaying user-friendly error messages with location information.
+/// original input string where the error occurred. To show an error to users,
+/// [`describe`](SrtError::describe) turns it into a message with the line and the
+/// reason.
 ///
 /// # Example
 ///
@@ -198,30 +200,75 @@ pub enum SrtError {
     },
 }
 
+impl SrtError {
+    /// Describes what's wrong with `input`, which has to be the string that
+    /// parsing failed for.
+    ///
+    /// The description contains the line and column, the reason, and an excerpt of
+    /// the input that points to the error. Columns count characters, not bytes.
+    /// Errors that aren't from parsing are described like [`Display`] does.
+    ///
+    /// This is meant to be read by people, so the wording may change in any
+    /// version. Control characters in the excerpt are escaped, which makes it safe
+    /// to print to a terminal, but not to include in HTML.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use skrt::Srt;
+    ///
+    /// let data = "1\n00:00:01,000 --> 00:75:02,000\nHello\n";
+    /// let err = Srt::try_parse(data).unwrap_err();
+    ///
+    /// assert_eq!("invalid timestamp at byte 19", err.to_string());
+    /// assert_eq!(
+    ///     "\
+    /// line 2, column 21: invalid timestamp: minutes must be below 60
+    ///   00:00:01,000 --> 00:75:02,000
+    ///                       ^",
+    ///     err.describe(data)
+    /// );
+    /// ```
+    #[must_use]
+    pub fn describe(&self, input: &str) -> String {
+        describe::describe(self, input)
+    }
+
+    /// Returns what's wrong, but not where.
+    fn message(&self) -> &'static str {
+        match self {
+            SrtError::UnexpectedEof => "unexpected end of input",
+            SrtError::InvalidSequenceNumber { .. } => "invalid sequence number",
+            SrtError::InvalidTimestamp { .. } => "invalid timestamp",
+            SrtError::TimestampOutOfRange => "timestamp exceeds maximum range (99:59:59,999)",
+            SrtError::TimestampOverflow => "timestamp overflows `i64`",
+            SrtError::NegativeTimestamp => "operation would result in negative timestamp",
+            SrtError::ExpectedTimeSeparator { .. } => "expected ' --> '",
+            SrtError::ExpectedNewline { .. } => "expected newline",
+        }
+    }
+
+    fn position(&self) -> Option<usize> {
+        match *self {
+            SrtError::InvalidSequenceNumber { position }
+            | SrtError::InvalidTimestamp { position }
+            | SrtError::ExpectedTimeSeparator { position }
+            | SrtError::ExpectedNewline { position } => Some(position),
+            SrtError::UnexpectedEof
+            | SrtError::TimestampOutOfRange
+            | SrtError::TimestampOverflow
+            | SrtError::NegativeTimestamp => None,
+        }
+    }
+}
+
 impl Display for SrtError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            SrtError::UnexpectedEof => write!(f, "unexpected end of input"),
-            SrtError::InvalidSequenceNumber { position } => {
-                write!(f, "invalid sequence number at byte {position}")
-            }
-            SrtError::InvalidTimestamp { position } => {
-                write!(f, "invalid timestamp at byte {position}")
-            }
-            SrtError::TimestampOutOfRange => {
-                write!(f, "timestamp exceeds maximum range (99:59:59,999)")
-            }
-            SrtError::TimestampOverflow => write!(f, "timestamp overflows `i64`"),
-            SrtError::NegativeTimestamp => {
-                write!(f, "operation would result in negative timestamp")
-            }
-            SrtError::ExpectedTimeSeparator { position } => {
-                write!(f, "expected ' --> ' at byte {position}")
-            }
-            SrtError::ExpectedNewline { position } => {
-                write!(f, "expected newline at byte {position}")
-            }
+        f.write_str(self.message())?;
+        if let Some(position) = self.position() {
+            write!(f, " at byte {position}")?;
         }
+        Ok(())
     }
 }
 
@@ -633,8 +680,8 @@ impl<'a> Srt<'a> {
     ///
     /// # Errors
     ///
-    /// Returns an [`SrtError`] if the input is malformed. The error includes
-    /// position information for debugging.
+    /// Returns an [`SrtError`] if the input is malformed. Its
+    /// [`describe`](SrtError::describe) method explains what's wrong and where.
     ///
     /// # Example
     ///
