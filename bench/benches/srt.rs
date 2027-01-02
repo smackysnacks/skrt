@@ -66,6 +66,10 @@ fn parse(c: &mut Criterion) {
         ("film_non_ascii", file(FILM, JAPANESE)),
         ("long_text", file(10, &"All work and no play\n".repeat(500))),
         // the whitespace-only lines are a part of the text
+        (
+            "film_whitespace_line",
+            file(FILM, "The battle for Arrakis\n \ntook everyone"),
+        ),
         ("whitespace_lines", file(1, &"A\n \n".repeat(25_000))),
     ];
 

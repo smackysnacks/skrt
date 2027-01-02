@@ -3,7 +3,8 @@
 use crate::{
     Subtitle,
     ops::Ops,
-    parse::{find_possible_end, find_text, is_blank, is_header, skip_blank_lines, trim_cr},
+    parse::{find_text, is_blank, is_header, skip_blank_lines, trim_cr},
+    portable::is_possible_end,
 };
 
 #[inline(always)]
@@ -154,6 +155,43 @@ fn push_common(out: &mut String, text: &str) {
 fn is_common<O: Ops>(ops: O, text: &[u8]) -> bool {
     matches!((text.first(), text.last()), (Some(b'!'..), Some(b' '..)))
         && find_possible_end(ops, text).is_none()
+}
+
+/// Finds the first LF that's followed by a space or control character, or `->`.
+///
+/// Only after the former may the next line be empty.
+#[inline(always)]
+fn find_possible_end<O: Ops>(ops: O, b: &[u8]) -> Option<usize> {
+    let position = |base: usize, ends: u64| {
+        (ends != 0).then(
+            #[inline(always)]
+            || base + ends.trailing_zeros() as usize,
+        )
+    };
+
+    // the last window overlaps with the previous one, instead of handling the rest separately
+    if let (Some(first), Some(last)) = (b.first_chunk(), b.last_chunk::<33>()) {
+        let mut found = position(0, ops.possible_ends_32(first));
+        let mut i = 32;
+        while found.is_none()
+            && i + 33 < b.len()
+            && let Some(window) = b[i..].first_chunk()
+        {
+            found = position(i, ops.possible_ends_32(window));
+            i += 32;
+        }
+        return found.or_else(
+            #[inline(always)]
+            || position(b.len() - 33, ops.possible_ends_32(last)),
+        );
+    }
+    if let (Some(first), Some(last)) = (b.first_chunk(), b.last_chunk::<17>()) {
+        return position(0, ops.possible_ends_16(first)).or_else(
+            #[inline(always)]
+            || position(b.len() - 17, ops.possible_ends_16(last)),
+        );
+    }
+    b.windows(2).position(|w| is_possible_end(w[0], w[1]))
 }
 
 /// Appends subtitle text to `out`.

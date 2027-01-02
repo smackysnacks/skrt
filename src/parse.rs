@@ -7,7 +7,7 @@
 //! Subtitles in the most common form are then parsed by [`common_subtitle`]. It
 //! leaves anything unusual to [`any_subtitle`].
 
-use crate::{Result, Srt, SrtError, Subtitle, Timestamp, ops::Ops, portable::is_possible_end};
+use crate::{Result, Srt, SrtError, Subtitle, Timestamp, ops::Ops};
 
 #[inline(always)]
 pub(crate) fn parse<O: Ops>(ops: O, srt: &str) -> Result<Srt<'_>> {
@@ -164,7 +164,8 @@ impl PossibleEnds {
 /// Parses the subtitle at `pos`, returning it and the position of the next one.
 ///
 /// `end` is the first possible end after its timestamps. This returns `None` unless
-/// the subtitle is in the most common form, with text that ends there.
+/// those are in the most common form. The text usually ends there too, but doesn't
+/// have to.
 #[inline(always)]
 fn common_subtitle<O: Ops>(
     ops: O,
@@ -185,14 +186,23 @@ fn common_subtitle<O: Ops>(
         return None;
     }
     // if this is the start of a `->` instead of an LF, there's no line ending after it
-    let mut next = end + 1 + line_ending(b, end + 1)?;
-    if b.get(next).is_some_and(|&b| b <= b' ') {
-        next = skip_blank_lines(b, next);
-    }
-    let mut text_end = end;
-    while text_end > text_start && b[text_end - 1] == b'\r' {
-        text_end -= 1;
-    }
+    let (text_end, next) = if let Some(len) = line_ending(b, end + 1) {
+        let mut next = end + 1 + len;
+        if b.get(next).is_some_and(|&b| b <= b' ') {
+            next = skip_blank_lines(b, next);
+        }
+        let mut text_end = end;
+        while text_end > text_start && b[text_end - 1] == b'\r' {
+            text_end -= 1;
+        }
+        (text_end, next)
+    } else {
+        let text = ops.outlined(
+            #[inline(always)]
+            || find_text(ops, &b[text_start..]),
+        );
+        (text_start + text.end, text_start + text.next)
+    };
 
     let subtitle = Subtitle {
         seq,
@@ -396,9 +406,14 @@ pub(crate) fn find_text<O: Ops>(ops: O, b: &[u8]) -> Text {
         };
     }
 
-    let mut searched = 0;
-    while let Some(found) = find_possible_end(ops, &b[searched..]) {
-        let found = searched + found;
+    let mut ends = PossibleTextEnds {
+        b,
+        searched: 0,
+        remaining: 0,
+    };
+    // the end of the last line that was compared with timestamps
+    let mut compared = 0;
+    while let Some(found) = ends.next(ops) {
         if b[found] == b'\n' {
             let line = found + 1;
             if is_empty_line(b, line) {
@@ -407,7 +422,10 @@ pub(crate) fn find_text<O: Ops>(ops: O, b: &[u8]) -> Text {
                     next: skip_blank_lines(b, line),
                 };
             }
-            searched = line;
+            continue;
+        }
+        // there may be lots of arrows in a line, but looking at it once is enough
+        if found < compared {
             continue;
         }
 
@@ -423,8 +441,7 @@ pub(crate) fn find_text<O: Ops>(ops: O, b: &[u8]) -> Text {
                 };
             }
         }
-        // there may be lots of arrows in this line, but looking at it once is enough
-        searched = line + contents.len();
+        compared = line + contents.len();
     }
 
     // the last line might not have a line ending
@@ -437,41 +454,39 @@ pub(crate) fn find_text<O: Ops>(ops: O, b: &[u8]) -> Text {
     Text { end, next: b.len() }
 }
 
-/// Finds the first LF that's followed by a space or control character, or `->`.
+/// Finds the same places as [`PossibleEnds`], but only within a single text.
 ///
-/// Only after the former may the next line be empty.
-#[inline(always)]
-pub(crate) fn find_possible_end<O: Ops>(ops: O, b: &[u8]) -> Option<usize> {
-    let position = |base: usize, ends: u64| {
-        (ends != 0).then(
-            #[inline(always)]
-            || base + ends.trailing_zeros() as usize,
-        )
-    };
+/// That's usually short, so this searches less at a time.
+struct PossibleTextEnds<'a> {
+    b: &'a [u8],
+    /// Everything before this was searched.
+    searched: usize,
+    /// A bit for each of the last 32 bytes that were searched, without the ones that
+    /// were already returned.
+    remaining: u64,
+}
 
-    // the last window overlaps with the previous one, instead of handling the rest separately
-    if let (Some(first), Some(last)) = (b.first_chunk(), b.last_chunk::<33>()) {
-        let mut found = position(0, ops.possible_ends_32(first));
-        let mut i = 32;
-        while found.is_none()
-            && i + 33 < b.len()
-            && let Some(window) = b[i..].first_chunk()
-        {
-            found = position(i, ops.possible_ends_32(window));
-            i += 32;
+impl PossibleTextEnds<'_> {
+    #[inline(always)]
+    fn next<O: Ops>(&mut self, ops: O) -> Option<usize> {
+        while self.remaining == 0 {
+            let rest = &self.b[self.searched.min(self.b.len())..];
+            self.remaining = if let Some(window) = rest.first_chunk() {
+                ops.possible_ends_32(window)
+            } else if rest.is_empty() {
+                return None;
+            } else {
+                // the last byte isn't followed by anything, and can't be a possible end
+                let mut window = [b'!'; 33];
+                window[..rest.len()].copy_from_slice(rest);
+                ops.possible_ends_32(&window)
+            };
+            self.searched += 32;
         }
-        return found.or_else(
-            #[inline(always)]
-            || position(b.len() - 33, ops.possible_ends_32(last)),
-        );
+        let end = self.searched - 32 + self.remaining.trailing_zeros() as usize;
+        self.remaining &= self.remaining - 1;
+        Some(end)
     }
-    if let (Some(first), Some(last)) = (b.first_chunk(), b.last_chunk::<17>()) {
-        return position(0, ops.possible_ends_16(first)).or_else(
-            #[inline(always)]
-            || position(b.len() - 17, ops.possible_ends_16(last)),
-        );
-    }
-    b.windows(2).position(|w| is_possible_end(w[0], w[1]))
 }
 
 /// Returns whether the line at `pos` has nothing but a line ending.
