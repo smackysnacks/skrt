@@ -1,0 +1,3 @@
+line 6, column 9: invalid timestamp: expected ',' or '.' after the seconds, but found '\u{200b}'
+  00:00:04\u{200b},000 --> 00:00:06,500
+          ^

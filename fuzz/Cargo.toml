@@ -13,9 +13,26 @@ libfuzzer-sys = "0.4"
 [dependencies.skrt]
 path = ".."
 
+[features]
+simd = ["skrt/simd"]
+
+[[bin]]
+name = "compare"
+path = "fuzz_targets/compare.rs"
+test = false
+doc = false
+bench = false
+
 [[bin]]
 name = "parse_srt"
 path = "fuzz_targets/parse_srt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "serialize_srt"
+path = "fuzz_targets/serialize_srt.rs"
 test = false
 doc = false
 bench = false

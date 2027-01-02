@@ -1,14 +1,21 @@
 [package]
 name = "skrt"
-description = "Lightweight, zero-copy SubRip Text (SRT) subtitle library for Rust - std only, no dependencies"
-version = "0.1.1"
+description = "Lightweight, zero-copy SubRip Text (SRT) subtitle library for Rust - std only, no dependencies by default"
+version = "0.2.0"
 edition = "2024"
 authors = ["Mack Stump <mack@mackstump.com>"]
-rust-version = "1.85.0"
+rust-version = "1.89.0"
 repository = "https://github.com/smackysnacks/skrt"
 documentation = "https://docs.rs/skrt/"
 license = "MIT"
 categories = ["parsing"]
 keywords = ["srt", "subtitle", "std-only"]
+# these have hundreds of samples, which users of the library don't need
+exclude = ["/tests"]
 
 [dependencies]
+fearless_simd = { version = "1.4", optional = true }
+
+[features]
+# Uses the best SIMD instructions that the CPU supports, which are detected at runtime.
+simd = ["dep:fearless_simd"]

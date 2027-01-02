@@ -1,0 +1,3 @@
+line 1, column 2: expected newline: found a CR without an LF after it
+  1\r00:00:01,000 --> 00:00:03,500\rGood morning!
+   ^

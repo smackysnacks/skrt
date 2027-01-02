@@ -1,0 +1,3 @@
+line 2, column 3: invalid timestamp: expected ':' after the hours, but found ' '
+  96 --> 156
+    ^

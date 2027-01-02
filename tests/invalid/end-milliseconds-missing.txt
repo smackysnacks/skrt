@@ -1,0 +1,3 @@
+line 6, column 26: invalid timestamp: the milliseconds are missing
+  00:00:04,000 --> 00:00:06
+                           ^

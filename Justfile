@@ -16,15 +16,18 @@ check:
 build:
     cargo build --workspace
 
-# Run cargo nextest on workspace
+# Run cargo nextest on workspace, without and with all features
 test *args:
     #!/usr/bin/env bash
+    set -e
     if ! command -v cargo-nextest >/dev/null; then
         echo "cargo-nextest not found. You can install it by running: cargo install cargo-nextest"
         exit 1
     fi
     cargo nextest run --no-tests=warn --workspace "$@"
+    cargo nextest run --no-tests=warn --workspace --all-features "$@"
     cargo test --doc
+    cargo test --doc --all-features
 
 # Test and produce a code coverage report
 coverage:
@@ -35,9 +38,14 @@ coverage:
     fi
     cargo llvm-cov nextest --workspace
 
+# Run benchmarks, comparing against the previous run
+bench *args:
+    cargo bench --manifest-path bench/Cargo.toml -- "$@"
+
 # Run cargo clippy on workspace
 lint:
-    cargo clippy --workspace
+    cargo clippy --workspace --all-targets
+    cargo clippy --workspace --all-targets --all-features
 
 # Scan Cargo.lock for known vulnerabilities in dependencies
 audit:

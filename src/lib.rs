@@ -1,4 +1,4 @@
-//! A library for parsing and manipulating SubRip Text (SRT) subtitle files.
+//! A library for parsing and manipulating `SubRip` Text (SRT) subtitle files.
 //!
 //! SRT is a simple, widely-supported subtitle format used by media players,
 //! video editors, and streaming platforms. Each subtitle entry consists of:
@@ -42,28 +42,84 @@
 //! - Both LF and CRLF line endings
 //! - Optional UTF-8 BOM at the start of the file
 //! - Trailing whitespace after timestamps
+//! - Extra blank lines around subtitles, and separators containing whitespace
 //! - Files that don't end with a blank line
+//! - Missing blank lines between subtitles
+//!
+//! There's no official specification of SRT, but an empty line always ends a
+//! subtitle. So anything after one that isn't another subtitle is an error, even
+//! though some programs take it for more text.
 //!
 //! Timestamps follow the format `HH:MM:SS,mmm` where:
-//! - `HH` = hours (00-99)
+//! - `HH` = hours (00-99), optionally with a single digit
 //! - `MM` = minutes (00-59)
 //! - `SS` = seconds (00-59)
-//! - `mmm` = milliseconds (000-999)
+//! - `mmm` = milliseconds (000-999), optionally without leading zeros. So `,5` is
+//!   5 milliseconds rather than half a second, like in FFmpeg and VLC. A period
+//!   may precede them instead of a comma.
+//!
+//! # Untrusted Input
+//!
+//! Parsing never panics, and takes time and memory proportional to the size of
+//! the input. When handling files from untrusted sources, keep in mind that:
+//! - There's no limit on the size of the input, and parsing it can take
+//!   several times as much memory. Limit the size before reading a file.
+//! - Timestamps aren't checked against each other. A subtitle may end before it
+//!   starts, so use checked or saturating arithmetic to calculate durations.
+//! - Text is returned as is, including any HTML tags and control characters.
+//!   Escape it before displaying it in a web page or terminal.
+//!
+//! # Features
+//!
+//! This crate has no dependencies by default. These features are optional:
+//! - `simd`: uses the best SIMD instructions that the CPU supports, through
+//!   [`fearless_simd`](https://docs.rs/fearless_simd). This only makes parsing
+//!   and serializing faster, and is worthwhile when handling lots of files.
 
 #![warn(rust_2018_idioms)]
+
+mod describe;
+mod ops;
+mod parse;
+mod portable;
+mod serialize;
+// this combines bytes into larger numbers in a way that assumes their order
+#[cfg(all(feature = "simd", target_endian = "little"))]
+mod simd;
 
 use std::{
     borrow::Cow,
     cmp::Ordering,
     error::Error,
-    fmt::{self, Display, Write},
+    fmt::{self, Display},
 };
+
+/// Returns the result of an expression from the current function, evaluated with
+/// the fastest available [`ops::Ops`].
+macro_rules! return_with_ops {
+    ($ops:ident => $result:expr) => {
+        #[cfg(all(feature = "simd", target_endian = "little"))]
+        {
+            let level = fearless_simd::Level::new();
+            // without any SIMD instructions, the portable operations are faster
+            if !level.is_fallback() {
+                return fearless_simd::dispatch!(level, level => {
+                    let $ops = simd::Simd(level);
+                    $result
+                });
+            }
+        }
+        let $ops = portable::Portable;
+        return $result;
+    };
+}
 
 /// Error type for SRT parsing and manipulation operations.
 ///
 /// Errors that include a `position` field report the byte offset into the
-/// original input string where the error occurred. This is useful for
-/// displaying user-friendly error messages with location information.
+/// original input string where the error occurred. To show an error to users,
+/// [`describe`](SrtError::describe) turns it into a message with the line and the
+/// reason.
 ///
 /// # Example
 ///
@@ -84,15 +140,16 @@ use std::{
 pub enum SrtError {
     /// Input ended unexpectedly.
     ///
-    /// Returned when the parser reaches the end of input while expecting
-    /// more data, such as a complete timestamp.
+    /// Returned when the input ends where more data is expected, such as in the
+    /// middle of a timestamp that's valid so far.
     UnexpectedEof,
 
     /// Invalid or missing sequence number.
     ///
-    /// Each subtitle block must begin with a positive integer sequence number.
-    /// This error is returned when the sequence number is missing, empty,
-    /// or contains non-digit characters.
+    /// Each subtitle block must begin with a sequence number. They usually count
+    /// up from 1, but may be any number that fits into a `usize`. This error is
+    /// returned when the sequence number is missing, too large, or contains
+    /// non-digit characters.
     InvalidSequenceNumber {
         /// Byte offset where the invalid sequence number was found.
         position: usize,
@@ -100,9 +157,10 @@ pub enum SrtError {
 
     /// Timestamp format is invalid.
     ///
-    /// Timestamps must follow the format `HH:MM:SS,mmm`. This error is
-    /// returned for malformed timestamps, invalid digit ranges (e.g.,
-    /// minutes > 59), or incorrect separators.
+    /// Timestamps must follow the format `HH:MM:SS,mmm`, or one of the
+    /// [variations](crate#format-details) of it. This error is returned for
+    /// malformed timestamps, invalid digit ranges (e.g., minutes > 59), or
+    /// incorrect separators.
     InvalidTimestamp {
         /// Byte offset where the invalid timestamp begins.
         position: usize,
@@ -142,30 +200,75 @@ pub enum SrtError {
     },
 }
 
+impl SrtError {
+    /// Describes what's wrong with `input`, which has to be the string that
+    /// parsing failed for.
+    ///
+    /// The description contains the line and column, the reason, and an excerpt of
+    /// the input that points to the error. Columns count characters, not bytes.
+    /// Errors that aren't from parsing are described like [`Display`] does.
+    ///
+    /// This is meant to be read by people, so the wording may change in any
+    /// version. Control characters in the excerpt are escaped, which makes it safe
+    /// to print to a terminal, but not to include in HTML.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use skrt::Srt;
+    ///
+    /// let data = "1\n00:00:01,000 --> 00:75:02,000\nHello\n";
+    /// let err = Srt::try_parse(data).unwrap_err();
+    ///
+    /// assert_eq!("invalid timestamp at byte 19", err.to_string());
+    /// assert_eq!(
+    ///     "\
+    /// line 2, column 21: invalid timestamp: minutes must be below 60
+    ///   00:00:01,000 --> 00:75:02,000
+    ///                       ^",
+    ///     err.describe(data)
+    /// );
+    /// ```
+    #[must_use]
+    pub fn describe(&self, input: &str) -> String {
+        describe::describe(self, input)
+    }
+
+    /// Returns what's wrong, but not where.
+    fn message(&self) -> &'static str {
+        match self {
+            SrtError::UnexpectedEof => "unexpected end of input",
+            SrtError::InvalidSequenceNumber { .. } => "invalid sequence number",
+            SrtError::InvalidTimestamp { .. } => "invalid timestamp",
+            SrtError::TimestampOutOfRange => "timestamp exceeds maximum range (99:59:59,999)",
+            SrtError::TimestampOverflow => "timestamp overflows `i64`",
+            SrtError::NegativeTimestamp => "operation would result in negative timestamp",
+            SrtError::ExpectedTimeSeparator { .. } => "expected ' --> '",
+            SrtError::ExpectedNewline { .. } => "expected newline",
+        }
+    }
+
+    fn position(&self) -> Option<usize> {
+        match *self {
+            SrtError::InvalidSequenceNumber { position }
+            | SrtError::InvalidTimestamp { position }
+            | SrtError::ExpectedTimeSeparator { position }
+            | SrtError::ExpectedNewline { position } => Some(position),
+            SrtError::UnexpectedEof
+            | SrtError::TimestampOutOfRange
+            | SrtError::TimestampOverflow
+            | SrtError::NegativeTimestamp => None,
+        }
+    }
+}
+
 impl Display for SrtError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            SrtError::UnexpectedEof => write!(f, "unexpected end of input"),
-            SrtError::InvalidSequenceNumber { position } => {
-                write!(f, "invalid sequence number at byte {position}")
-            }
-            SrtError::InvalidTimestamp { position } => {
-                write!(f, "invalid timestamp at byte {position}")
-            }
-            SrtError::TimestampOutOfRange => {
-                write!(f, "timestamp exceeds maximum range (99:59:59,999)")
-            }
-            SrtError::TimestampOverflow => write!(f, "timestamp overflows `i64`"),
-            SrtError::NegativeTimestamp => {
-                write!(f, "operation would result in negative timestamp")
-            }
-            SrtError::ExpectedTimeSeparator { position } => {
-                write!(f, "expected ' --> ' at byte {position}")
-            }
-            SrtError::ExpectedNewline { position } => {
-                write!(f, "expected newline at byte {position}")
-            }
+        f.write_str(self.message())?;
+        if let Some(position) = self.position() {
+            write!(f, " at byte {position}")?;
         }
+        Ok(())
     }
 }
 
@@ -324,11 +427,25 @@ impl PartialOrd for Timestamp {
 
 impl Display for Timestamp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{:02}:{:02}:{:02},{:03}",
-            self.hours, self.minutes, self.seconds, self.milliseconds
-        )
+        // formatting padded numbers with `write!` is several times slower. This
+        // deliberately doesn't share code with the serializer, since the tests compare
+        // the timestamps that it writes to these
+        let digit = |n: u16| b'0' + (n % 10) as u8;
+        let ascii = [
+            digit(self.hours / 10),
+            digit(self.hours),
+            b':',
+            digit(self.minutes / 10),
+            digit(self.minutes),
+            b':',
+            digit(self.seconds / 10),
+            digit(self.seconds),
+            b',',
+            digit(self.milliseconds / 100),
+            digit(self.milliseconds / 10),
+            digit(self.milliseconds),
+        ];
+        f.write_str(std::str::from_utf8(&ascii).map_err(|_| fmt::Error)?)
     }
 }
 
@@ -545,12 +662,28 @@ impl<'a> Srt<'a> {
     /// - LF (`\n`) and CRLF (`\r\n`) line endings
     /// - Optional UTF-8 BOM at the start
     /// - Trailing whitespace after timestamp lines
+    /// - Extra blank lines before, between, and after subtitles
+    /// - Separator lines containing spaces or tabs
+    /// - Subtitles without any text
     /// - Missing final blank line
+    /// - Timestamps with a single digit for hours, a period instead of a comma,
+    ///   or fewer than three digits for milliseconds
+    ///
+    /// An empty line always ends a subtitle. Anything after it has to be another
+    /// subtitle, so that mistakes result in an error instead of being taken for
+    /// text.
+    ///
+    /// Without an empty line between them, another subtitle also ends the previous
+    /// one, but only if its sequence number and timestamps are valid. Otherwise
+    /// it's taken for text, since there's no way to tell the difference. Lines that
+    /// contain only spaces or tabs are a part of the text too, except at its end. If
+    /// there are more than 12, that's most likely a mistake, so the 13th one ends the
+    /// subtitle like an empty line does.
     ///
     /// # Errors
     ///
-    /// Returns an [`SrtError`] if the input is malformed. The error includes
-    /// position information for debugging.
+    /// Returns an [`SrtError`] if the input is malformed. Its
+    /// [`describe`](SrtError::describe) method explains what's wrong and where.
     ///
     /// # Example
     ///
@@ -566,82 +699,8 @@ impl<'a> Srt<'a> {
     /// let srt = Srt::try_parse(data).unwrap();
     /// assert_eq!(1, srt.subtitles().len());
     /// ```
-    pub fn try_parse(mut srt: &str) -> Result<Srt<'_>> {
-        let mut subtitles = Vec::new();
-
-        let original = srt;
-        let pos = |remaining: &str| original.len() - remaining.len();
-
-        srt = strip_prefix_bom(srt);
-        while !srt.is_empty() {
-            // sequence number
-            let end = srt
-                .find(|c: char| !c.is_ascii_digit())
-                .ok_or(SrtError::InvalidSequenceNumber { position: pos(srt) })?;
-            let seq = srt[..end]
-                .parse()
-                .map_err(|_| SrtError::InvalidSequenceNumber { position: pos(srt) })?;
-            srt = &srt[end..];
-            let discard = newline_discard(srt, pos(srt))?;
-            srt = &srt[discard..];
-
-            // time start
-            let start_time = parse_time(srt, pos(srt))?;
-            srt = &srt[12..];
-
-            // time separator
-            let b = srt.as_bytes();
-            if b.len() < 5 {
-                return Err(SrtError::UnexpectedEof);
-            }
-            if !matches!(&b[0..5], b" --> ") {
-                return Err(SrtError::ExpectedTimeSeparator { position: pos(srt) });
-            }
-            srt = &srt[5..];
-
-            // time end
-            let end_time = parse_time(srt, pos(srt))?;
-            srt = &srt[12..];
-            let discard = newline_discard(srt, pos(srt))?;
-            srt = &srt[discard..];
-
-            // text
-            let mut it = srt.chars();
-            let mut end = 0;
-            let mut discard = 0;
-            while let Some(c) = it.next() {
-                if c == '\n' {
-                    // check for consecutive LF
-                    let mut it2 = it.clone();
-                    let c2 = it2.next();
-                    if let Some('\n') = c2 {
-                        discard = 2;
-                        break;
-                    }
-                } else if c == '\r' {
-                    // check for consecutive CRLF
-                    let mut it2 = it.clone();
-                    let (c2, c3, c4) = (it2.next(), it2.next(), it2.next());
-                    if let (Some('\n'), Some('\r'), Some('\n')) = (c2, c3, c4) {
-                        discard = 4;
-                        break;
-                    }
-                }
-
-                end += c.len_utf8();
-            }
-            let text = &srt[..end];
-            srt = &srt[end + discard..];
-
-            subtitles.push(Subtitle {
-                seq,
-                start: start_time,
-                end: end_time,
-                text: text.into(),
-            });
-        }
-
-        Ok(Srt { subtitles })
+    pub fn try_parse(srt: &str) -> Result<Srt<'_>> {
+        return_with_ops!(ops => parse::parse(ops, srt));
     }
 
     /// Reassigns sequence numbers starting from 1.
@@ -674,8 +733,16 @@ impl<'a> Srt<'a> {
 
     /// Serializes the subtitles to an SRT-formatted string.
     ///
-    /// The output uses LF line endings. Each subtitle block is separated
-    /// by a blank line.
+    /// The output uses LF line endings, except that the ones within a subtitle's
+    /// text are usually kept as they are. Each subtitle block is separated by a
+    /// blank line. Any blank lines and line endings at the end of a subtitle's text
+    /// are removed.
+    ///
+    /// SRT has no way to represent some text. If a subtitle's text contains an empty
+    /// line, or anything else that would end it early, all blank lines are removed
+    /// from it, and its line endings are changed to LF. If it contains the sequence
+    /// number and timestamps of another subtitle, a space is also added before the
+    /// number to keep them from being taken for one.
     ///
     /// # Example
     ///
@@ -695,15 +762,7 @@ impl<'a> Srt<'a> {
     /// ```
     #[must_use]
     pub fn serialize(&self) -> String {
-        let mut s = String::new();
-
-        for subtitle in &self.subtitles {
-            let _ = writeln!(&mut s, "{}", subtitle.seq);
-            let _ = writeln!(&mut s, "{} --> {}", subtitle.start, subtitle.end);
-            let _ = writeln!(&mut s, "{}\n", subtitle.text);
-        }
-
-        s
+        return_with_ops!(ops => serialize::serialize(ops, &self.subtitles));
     }
 }
 
@@ -749,72 +808,6 @@ impl<'a, 'b> IntoIterator for &'b mut Srt<'a> {
     fn into_iter(self) -> Self::IntoIter {
         self.iter_mut()
     }
-}
-
-fn parse_time(s: &str, position: usize) -> Result<Timestamp> {
-    let b = s.as_bytes();
-    if b.len() < 12 {
-        return Err(SrtError::UnexpectedEof);
-    }
-
-    let mut valid = b[0].is_ascii_digit();
-    valid &= b[1].is_ascii_digit();
-    valid &= matches!(b[2], b':');
-    valid &= matches!(b[3], b'0'..=b'5');
-    valid &= b[4].is_ascii_digit();
-    valid &= matches!(b[5], b':');
-    valid &= matches!(b[6], b'0'..=b'5');
-    valid &= b[7].is_ascii_digit();
-    valid &= matches!(b[8], b',');
-    valid &= b[9].is_ascii_digit();
-    valid &= b[10].is_ascii_digit();
-    valid &= b[11].is_ascii_digit();
-    if !valid {
-        return Err(SrtError::InvalidTimestamp { position });
-    }
-
-    // every position read here was checked to be an ASCII digit above
-    let digit = |i: usize| u16::from(b[i] - b'0');
-
-    Ok(Timestamp {
-        hours: digit(0) * 10 + digit(1),
-        minutes: digit(3) * 10 + digit(4),
-        seconds: digit(6) * 10 + digit(7),
-        milliseconds: digit(9) * 100 + digit(10) * 10 + digit(11),
-    })
-}
-
-fn newline_discard(s: &str, position: usize) -> Result<usize> {
-    let mut discard = 0;
-    let mut it = s.chars();
-    while let Some(c) = it.next() {
-        match c {
-            ' ' | '\t' => discard += 1,
-            '\r' => {
-                if let Some('\n') = it.next() {
-                    discard += 2;
-                    break;
-                }
-                return Err(SrtError::ExpectedNewline {
-                    position: position + discard,
-                });
-            }
-            '\n' => {
-                discard += 1;
-                break;
-            }
-            _ => {
-                return Err(SrtError::ExpectedNewline {
-                    position: position + discard,
-                });
-            }
-        }
-    }
-    Ok(discard)
-}
-
-fn strip_prefix_bom(s: &str) -> &str {
-    s.strip_prefix("\u{feff}").unwrap_or(s)
 }
 
 #[cfg(test)]
@@ -884,14 +877,74 @@ mod tests {
     fn parse_error_missing_sequence_number() {
         let data = "\n00:00:00,000 --> 00:00:01,000\nHello\n\n";
         let err = Srt::try_parse(data).unwrap_err();
-        assert!(matches!(err, SrtError::InvalidSequenceNumber { .. }));
+        assert_eq!(SrtError::InvalidSequenceNumber { position: 1 }, err);
+    }
+
+    #[test]
+    fn parse_error_sequence_number_followed_by_other_characters() {
+        // in the first one, the `00` of the timestamp isn't a sequence number
+        for data in [
+            "00:00:00,000 --> 00:00:01,000\nHello\n\n",
+            "1abc\n00:00:00,000 --> 00:00:01,000\nHello\n\n",
+        ] {
+            let err = Srt::try_parse(data).unwrap_err();
+            assert_eq!(SrtError::InvalidSequenceNumber { position: 0 }, err);
+        }
     }
 
     #[test]
     fn parse_error_invalid_timestamp_format() {
-        let data = "1\n0:00:00,000 --> 00:00:01,000\nHello\n\n";
-        let err = Srt::try_parse(data).unwrap_err();
-        assert!(matches!(err, SrtError::InvalidTimestamp { .. }));
+        for time in [
+            ":00:00,000",
+            "000:00:00,000",
+            "00:0:00,000",
+            "00:00:0,000",
+            "00:00:00:000",
+            "00:00:00,",
+            "00:00:00",
+            "00:00,000",
+            "-0:00:00,000",
+        ] {
+            let data = format!("1\n{time} --> 00:00:01,000\nHello\n\n");
+            assert_eq!(
+                Err(SrtError::InvalidTimestamp { position: 2 }),
+                Srt::try_parse(&data),
+                "{time}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_timestamp_variations() {
+        for (time, millis) in [
+            ("00:00:01,5", 1_005),
+            ("00:00:01,05", 1_005),
+            ("00:00:01,50", 1_050),
+            ("00:00:01,0", 1_000),
+            ("00:00:01.500", 1_500),
+            ("0:00:01,500", 1_500),
+            ("9:59:59.9", 35_999_009),
+            ("99:59:59.999", 359_999_999),
+        ] {
+            for data in [
+                format!("1\n{time} --> 00:00:00,000\nA"),
+                format!("1\n00:00:00,000 --> {time}\nA"),
+                format!("1\n{time} --> {time}"),
+            ] {
+                let srt = Srt::try_parse(&data).unwrap();
+                let (start, end) = (srt.subtitles[0].start, srt.subtitles[0].end);
+                assert_eq!(millis, start.max(end).to_millis(), "{data:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn parse_error_too_many_digits_after_comma() {
+        let data = "1\n00:00:00,0000 --> 00:00:01,000\nHello\n\n";
+        assert_eq!(
+            Err(SrtError::ExpectedTimeSeparator { position: 14 }),
+            Srt::try_parse(data)
+        );
     }
 
     #[test]
@@ -920,6 +973,60 @@ mod tests {
         let data = "1\n00:00:00,000 --> 00:00";
         let err = Srt::try_parse(data).unwrap_err();
         assert!(matches!(err, SrtError::UnexpectedEof));
+    }
+
+    #[test]
+    fn parse_error_eof_only_if_incomplete() {
+        for data in ["1", "\u{feff}\n123", "1 ", "1\r", "1\n"] {
+            assert_eq!(Err(SrtError::UnexpectedEof), Srt::try_parse(data));
+        }
+        let complete = "00:00:00,0";
+        for len in 0..complete.len() {
+            let data = format!("1\n00:00:00,000 --> {}", &complete[..len]);
+            assert_eq!(Err(SrtError::UnexpectedEof), Srt::try_parse(&data));
+        }
+        for len in 0..5 {
+            let data = format!("1\n00:00:00,000{}", &" --> "[..len]);
+            assert_eq!(Err(SrtError::UnexpectedEof), Srt::try_parse(&data));
+        }
+
+        // nothing that could follow these would make them valid
+        for data in ["99999999999999999999", "1a", "a"] {
+            let expected = Err(SrtError::InvalidSequenceNumber { position: 0 });
+            assert_eq!(expected, Srt::try_parse(data), "{data:?}");
+        }
+        for end in ["0:00:60,0\nA", "0:60", "00:00\n", "00:00:00;", "x"] {
+            let data = format!("1\n00:00:00,000 --> {end}");
+            let expected = Err(SrtError::InvalidTimestamp { position: 19 });
+            assert_eq!(expected, Srt::try_parse(&data), "{data:?}");
+        }
+        for separator in ["\nA", " ->", "-->"] {
+            let data = format!("1\n00:00:00,000{separator}");
+            let expected = Err(SrtError::ExpectedTimeSeparator { position: 14 });
+            assert_eq!(expected, Srt::try_parse(&data), "{data:?}");
+        }
+    }
+
+    #[test]
+    fn parse_sequence_numbers_of_every_length() {
+        // how they're parsed depends on how many digits there are, and on whether the
+        // subtitle is long enough
+        for digits in [
+            "12345678901234567890",
+            "98765432109876543210",
+            "00000000000000000001",
+        ] {
+            for len in 1..=digits.len() {
+                let text = "Hello".repeat(10);
+                let data = format!(
+                    "{}\n00:00:00,000 --> 00:00:01,000\n{text}\n\n",
+                    &digits[..len]
+                );
+                let seq = digits[..len].parse().ok();
+                let parsed = Srt::try_parse(&data).ok().map(|srt| srt.subtitles[0].seq);
+                assert_eq!(seq, parsed, "{data:?}");
+            }
+        }
     }
 
     #[test]
@@ -968,6 +1075,420 @@ mod tests {
         let parsed = Srt::try_parse(&serialized).unwrap();
 
         assert_eq!(srt, parsed);
+    }
+
+    /// Parses `data` and returns each subtitle's sequence number and text,
+    /// checking along the way that serializing and reparsing changes nothing.
+    fn parse_texts(data: &str) -> Vec<(usize, String)> {
+        let srt = Srt::try_parse(data).unwrap();
+        let serialized = srt.serialize();
+        let reparsed = Srt::try_parse(&serialized).unwrap();
+        assert_eq!(srt, reparsed);
+
+        srt.iter().map(|s| (s.seq(), s.text().to_owned())).collect()
+    }
+
+    /// Serializes a subtitle containing `text`, followed by another subtitle,
+    /// and returns the first one's text after reparsing.
+    fn reparse_text(text: &str) -> String {
+        let mut srt = Srt::new();
+        srt.add_subtitle(Timestamp::default(), Timestamp::default(), text.into());
+        srt.add_subtitle(Timestamp::default(), Timestamp::default(), "next".into());
+
+        let texts = parse_texts(&srt.serialize());
+        assert_eq!(2, texts.len());
+        assert_eq!((2, "next".to_owned()), texts[1]);
+        texts[0].1.clone()
+    }
+
+    fn owned(subtitles: &[(usize, &str)]) -> Vec<(usize, String)> {
+        subtitles
+            .iter()
+            .map(|&(seq, text)| (seq, text.to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn parse_single_trailing_newline() {
+        for eol in ["\n", "\r\n", "\r\r\n"] {
+            let data = format!("1\n00:00:00,000 --> 00:00:01,000\nHello{eol}");
+            assert_eq!(owned(&[(1, "Hello")]), parse_texts(&data), "{eol:?}");
+        }
+    }
+
+    #[test]
+    fn parse_repeated_carriage_returns() {
+        let data = "1\n00:00:00,000 --> 00:00:01,000\nA\n\n\
+                    2 \n00:00:02,000 --> 00:00:03,000\t\nB\n\
+                    3\n00:00:04,000 --> 00:00:05,000\n";
+        let expected = owned(&[(1, "A"), (2, "B"), (3, "")]);
+        for eol in ["\n", "\r\n", "\r\r\n", "\r\r\r\n"] {
+            let data = data.replace('\n', eol);
+            assert_eq!(expected, parse_texts(&data), "{data:?}");
+            // the last line may end with a CR instead
+            assert_eq!(expected, parse_texts(data.trim_end_matches('\n')));
+        }
+
+        let data = "1\r\r00:00:00,000 --> 00:00:01,000\nA";
+        let expected = Err(SrtError::ExpectedNewline { position: 1 });
+        assert_eq!(expected, Srt::try_parse(data));
+    }
+
+    #[test]
+    fn parse_reserves_reasonable_capacity() {
+        // the first few are much shorter than the average
+        let mut data = "1\n0:00:00,0 --> 0:00:00,0\n".repeat(5);
+        data.push_str("6\n00:00:00,000 --> 00:00:01,000\n");
+        data.push_str(&"A".repeat(1_000_000));
+        data.push_str("\n\n");
+        let srt = Srt::try_parse(&data).unwrap().subtitles;
+        assert_eq!(6, srt.len());
+        assert!(srt.capacity() <= 100, "{}", srt.capacity());
+    }
+
+    #[test]
+    fn parse_extra_blank_lines() {
+        let a = "1\n00:00:00,000 --> 00:00:01,000\nA";
+        let b = "2\n00:00:02,000 --> 00:00:03,000\nB";
+        for data in [
+            format!("\n{a}\n\n{b}\n\n"),
+            format!("\u{feff}\n \n{a}\n\n{b}\n\n"),
+            format!("{a}\n\n\n{b}\n\n"),
+            format!("{a}\n\n \t\n\n{b}\n\n"),
+            format!("{a}\n\n{b}\n\n\n"),
+            format!("{a}\n\n{b}\n\n \n "),
+        ] {
+            let expected = owned(&[(1, "A"), (2, "B")]);
+            assert_eq!(expected, parse_texts(&data), "{data:?}");
+            let crlf = data.replace('\n', "\r\n");
+            assert_eq!(expected, parse_texts(&crlf), "{crlf:?}");
+        }
+    }
+
+    #[test]
+    fn parse_only_blank_lines() {
+        for data in ["\n", "\r\n", "\u{feff}\n", " \n\t\r\n "] {
+            assert_eq!(owned(&[]), parse_texts(data), "{data:?}");
+        }
+    }
+
+    #[test]
+    fn parse_separator_variations() {
+        // whitespace-only lines and mixed line endings
+        for separator in [
+            "\n \n",
+            "\n\t \n",
+            "\r\n \r\n",
+            "\n \n \n",
+            "\n\r\n",
+            "\r\n\n",
+        ] {
+            let data = format!(
+                "1\n00:00:00,000 --> 00:00:01,000\nA{separator}2\n00:00:02,000 --> 00:00:03,000\nB"
+            );
+            let expected = owned(&[(1, "A"), (2, "B")]);
+            assert_eq!(expected, parse_texts(&data), "{separator:?}");
+        }
+    }
+
+    #[test]
+    fn parse_empty_text() {
+        for blank in ["\n", "\r\n", "\n\n", " \n", "\n\n\n"] {
+            let data = format!(
+                "1\n00:00:00,000 --> 00:00:01,000\n{blank}2\n00:00:02,000 --> 00:00:03,000\n{blank}"
+            );
+            let expected = owned(&[(1, ""), (2, "")]);
+            assert_eq!(expected, parse_texts(&data), "{blank:?}");
+        }
+
+        let data = "1\n00:00:00,000 --> 00:00:01,000";
+        assert_eq!(owned(&[(1, "")]), parse_texts(data));
+    }
+
+    #[test]
+    fn parse_error_text_after_empty_line() {
+        // the empty line already ended the subtitle, whatever comes before it
+        for previous in ["", " \n", "A\n", "A\r\n", "A\n \n", "A\n42\n"] {
+            for blank in ["\n", "\r\n", "\r\r\n", "\n\n", "\n \n"] {
+                let data = format!("1\n00:00:00,000 --> 00:00:01,000\n{previous}{blank}");
+                let position = data.len();
+                for (text, expected) in [
+                    ("B", SrtError::InvalidSequenceNumber { position }),
+                    ("x -> y", SrtError::InvalidSequenceNumber { position }),
+                    ("10:30", SrtError::InvalidSequenceNumber { position }),
+                    (
+                        "1 -> 2",
+                        SrtError::ExpectedNewline {
+                            position: position + 2,
+                        },
+                    ),
+                    (
+                        "42\nB",
+                        SrtError::InvalidTimestamp {
+                            position: position + 3,
+                        },
+                    ),
+                ] {
+                    for end in ["", "\n", "\n\n2\n00:00:02,000 --> 00:00:03,000\nC\n\n"] {
+                        let data = format!("{data}{text}{end}");
+                        assert_eq!(Err(expected.clone()), Srt::try_parse(&data), "{data:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parse_whitespace_only_line_within_text() {
+        // some files use these to show an empty line in the middle of a subtitle
+        for text in [
+            "A\n \nB",
+            "A\n \t\n \nB",
+            " \nA",
+            "A\n \n42\nB",
+            "A\n \nx -> y",
+            "A\n \n1 -> 2",
+            "A\n \n9\n10:30",
+        ] {
+            let data = format!("1\n00:00:00,000 --> 00:00:01,000\n{text}\n\n");
+            assert_eq!(owned(&[(1, text)]), parse_texts(&data));
+        }
+    }
+
+    #[test]
+    fn parse_lots_of_whitespace_only_lines() {
+        // the 13th one ends the text, wherever it is
+        for text in [
+            format!("A{}\nB", "\n ".repeat(12)),
+            format!("{}B", " \n".repeat(12)),
+            format!("{}B", "A\n\t\n".repeat(12)),
+            format!("{}B", "A\r\n \r\n".repeat(12)),
+            format!("{}B", " A\n  \n\n".repeat(12).replace("\n\n", "\n")),
+        ] {
+            let data = format!("1\n00:00:00,000 --> 00:00:01,000\n{text}\n\n");
+            assert_eq!(owned(&[(1, &text)]), parse_texts(&data));
+        }
+
+        let second = "2\n00:00:02,000 --> 00:00:03,000\nC";
+        for text in [
+            format!("A\n{}", " \n".repeat(13)),
+            format!("A\n{}", " \n".repeat(1_000)),
+            " \n".repeat(13),
+            "A\n\t\n".repeat(13),
+            "A\r\n \r\n".repeat(13),
+        ] {
+            // it makes no difference if there's nothing else that could be text
+            let data = format!("1\n00:00:00,000 --> 00:00:01,000\n{text}");
+            let expected = (1, text.trim_end().to_owned());
+            assert_eq!(vec![expected.clone()], parse_texts(&data));
+            assert_eq!(
+                vec![expected, (2, "C".to_owned())],
+                parse_texts(&format!("{data}{second}"))
+            );
+
+            let position = data.len();
+            assert_eq!(
+                Err(SrtError::InvalidSequenceNumber { position }),
+                Srt::try_parse(&format!("{data}B\n\n{second}")),
+                "{data:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn serialize_lots_of_whitespace_only_lines() {
+        let mut srt = Srt::new();
+        let time = Timestamp::from_millis(0).unwrap();
+        for blank_lines in [12, 13] {
+            let text = format!("A{}\nB", "\n ".repeat(blank_lines));
+            srt.add_subtitle(time, time, text.into());
+        }
+        let parsed = parse_texts(&srt.serialize());
+        assert_eq!(srt.subtitles[0].text, parsed[0].1);
+        // these would end the subtitle early
+        assert_eq!("A\nB", parsed[1].1);
+    }
+
+    #[test]
+    fn parse_preserves_text_whitespace_and_line_endings() {
+        for text in ["  A  ", "A\r\nB", "\u{a0}", "A\rB"] {
+            let data = format!("1\n00:00:00,000 --> 00:00:01,000\n{text}\n\n");
+            assert_eq!(owned(&[(1, text)]), parse_texts(&data));
+        }
+    }
+
+    #[test]
+    fn parse_missing_blank_line_between_subtitles() {
+        for eol in ["\n", "\r\n"] {
+            let data = "1\n00:00:00,000 --> 00:00:01,000\n\
+                        2 \n0:00:02.5 --> 00:00:03,000 \nA\n42\n\
+                        3\n00:00:04,000 --> 00:00:05,000\nB\n\n\
+                        4\n00:00:06,000 --> 00:00:07,000\nC\n\n"
+                .replace('\n', eol);
+            let second = format!("A{eol}42");
+            let expected = owned(&[(1, ""), (2, &second), (3, "B"), (4, "C")]);
+            assert_eq!(expected, parse_texts(&data), "{data:?}");
+        }
+    }
+
+    #[test]
+    fn parse_text_resembling_a_subtitle() {
+        // without an empty line before them, these aren't taken for malformed subtitles
+        for text in [
+            "A\n2\n00:00:02,000 -> 00:00:03,000",
+            "A\n2\n00:00:02,000 --> 00:00:03,000 B",
+            "A\n2nd\n00:00:02,000 --> 00:00:03,000",
+            "A\n 2\n00:00:02,000 --> 00:00:03,000",
+            "A\n99999999999999999999\n00:00:02,000 --> 00:00:03,000",
+            "A\n2\n00:00",
+            "A\n \n2\n00:00:2,000 --> 00:00:03,000",
+            "00:00:02,000 --> 00:00:03,000",
+        ] {
+            let data = format!("1\n00:00:00,000 --> 00:00:01,000\n{text}\n\n");
+            assert_eq!(owned(&[(1, text)]), parse_texts(&data));
+        }
+    }
+
+    #[test]
+    fn parse_error_malformed_subtitle_after_empty_line() {
+        // must be reported rather than taken for the text of subtitle 1
+        for previous in ["\n", "\n\n", "\n \n", "A\n\n", "A\n \n\n", "A\n \nB\n\n"] {
+            let data = format!("1\n00:00:00,000 --> 00:00:01,000\n{previous}");
+            let position = data.len();
+            for (malformed, expected) in [
+                (
+                    "00:00:02,000 --> 00:00:03,000\nB",
+                    SrtError::InvalidSequenceNumber { position },
+                ),
+                (
+                    "abc\n00:00:02,000 --> 00:00:03,000\nB",
+                    SrtError::InvalidSequenceNumber { position },
+                ),
+                (
+                    "2\n00:00:02,000 -> 00:00:03,000\nB",
+                    SrtError::ExpectedTimeSeparator {
+                        position: position + 14,
+                    },
+                ),
+                (
+                    "2\n00:00:02,000 -- 00:00:03,000\nB",
+                    SrtError::ExpectedTimeSeparator {
+                        position: position + 14,
+                    },
+                ),
+                (
+                    "2\n 00:00:02,000 --> 00:00:03,000\nB",
+                    SrtError::InvalidTimestamp {
+                        position: position + 2,
+                    },
+                ),
+                (
+                    "2 \r\n-0:00:02,000 --> 00:00:03,000\nB",
+                    SrtError::InvalidTimestamp {
+                        position: position + 4,
+                    },
+                ),
+                (
+                    "99999999999999999999\n00:00:02,000 --> 00:00:03,000\nB",
+                    SrtError::InvalidSequenceNumber { position },
+                ),
+                // these are cut off
+                ("2\n00:00:02,000 --> 00:", SrtError::UnexpectedEof),
+                ("2\n00:00:02,000", SrtError::UnexpectedEof),
+                ("2\n00:", SrtError::UnexpectedEof),
+                ("2\n", SrtError::UnexpectedEof),
+                ("2", SrtError::UnexpectedEof),
+            ] {
+                let data = format!("{data}{malformed}");
+                assert_eq!(Err(expected), Srt::try_parse(&data), "{data:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn serialize_removes_blank_lines_from_text() {
+        for (text, expected) in [
+            ("A\n\nB", "A\nB"),
+            ("A\r\n\r\nB", "A\nB"),
+            ("A\n \n\n\nB\nC", "A\nB\nC"),
+            ("\nA", "A"),
+            ("A\n", "A"),
+            ("A\r\n", "A"),
+            ("A\n\n \n", "A"),
+            ("\n", ""),
+            (" ", ""),
+            ("", ""),
+        ] {
+            assert_eq!(expected, reparse_text(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn serialize_text_resembling_a_subtitle() {
+        let header = "2\n00:00:05,000 --> 00:00:06,000";
+        for text in [
+            format!("{header}\nB"),
+            format!("A\n{header}\nB"),
+            format!("A\n\n{header}\nB"),
+            format!("A\n \n{header}\nB"),
+            format!(" \n{header}\nB"),
+            " \n2\n\n00:00:05,000 --> 00:00:06,000\nB".to_owned(),
+        ] {
+            // a space keeps the number from starting another subtitle
+            let expected = text.replace('2', " 2");
+            let expected: Vec<_> = expected.lines().filter(|l| !l.trim().is_empty()).collect();
+            assert_eq!(expected.join("\n"), reparse_text(&text), "{text:?}");
+        }
+
+        // line endings at the end of text are removed, so they don't make a difference
+        for eol in ["\r", "\r\r\n", "\n"] {
+            let text = format!("A\n{header}{eol}");
+            assert_eq!(format!("A\n {header}"), reparse_text(&text), "{text:?}");
+        }
+
+        // these can't be taken for one, so nothing has to change
+        for number in ["2nd", "99999999999999999999"] {
+            let text = format!("A\n{number}\n00:00:05,000 --> 00:00:06,000");
+            assert_eq!(text, reparse_text(&text));
+        }
+        let text = "A\n2\n00:00:05,000 -> 00:00:06,000";
+        assert_eq!(text, reparse_text(text));
+    }
+
+    #[test]
+    fn serialize_empty_text() {
+        let mut srt = Srt::new();
+        srt.add_subtitle(Timestamp::default(), Timestamp::default(), "".into());
+        srt.add_subtitle(Timestamp::default(), Timestamp::default(), "A".into());
+
+        // An empty line of text, then the blank line that ends the subtitle.
+        // skrt 0.1.1 merges the two subtitles if there's only one blank line.
+        assert_eq!(
+            "1\n00:00:00,000 --> 00:00:00,000\n\n\n\
+             2\n00:00:00,000 --> 00:00:00,000\nA\n\n",
+            srt.serialize()
+        );
+    }
+
+    #[test]
+    fn serialize_format() {
+        let mut srt = Srt::new();
+        srt.add_subtitle(
+            Timestamp::from_millis(0).unwrap(),
+            Timestamp::from_millis(1000).unwrap(),
+            "A\n\nB\n".into(),
+        );
+        srt.add_subtitle(
+            Timestamp::from_millis(2000).unwrap(),
+            Timestamp::from_millis(3000).unwrap(),
+            "C".into(),
+        );
+
+        assert_eq!(
+            "1\n00:00:00,000 --> 00:00:01,000\nA\nB\n\n\
+             2\n00:00:02,000 --> 00:00:03,000\nC\n\n",
+            srt.serialize()
+        );
     }
 
     #[test]

@@ -12,3 +12,10 @@ indent_size = 4
 
 [*.md]
 max_line_length = 140
+
+# these are inconsistent on purpose
+[tests/{samples,invalid,merged}/**]
+charset = unset
+trim_trailing_whitespace = unset
+end_of_line = unset
+insert_final_newline = unset
