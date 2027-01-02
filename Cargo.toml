@@ -10,6 +10,8 @@ documentation = "https://docs.rs/skrt/"
 license = "MIT"
 categories = ["parsing"]
 keywords = ["srt", "subtitle", "std-only"]
+# these have hundreds of samples, which users of the library don't need
+exclude = ["/tests"]
 
 [dependencies]
 fearless_simd = { version = "1.4", optional = true }
