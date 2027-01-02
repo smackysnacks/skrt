@@ -16,7 +16,7 @@ pub fn parse(mut srt: &str) -> Result<Vec<Subtitle<'_>>> {
     let original = srt;
     let pos = |remaining: &str| original.len() - remaining.len();
 
-    (srt, _) = skip_blank_lines(strip_prefix_bom(srt));
+    srt = skip_blank_lines(strip_prefix_bom(srt));
     while !srt.is_empty() {
         // sequence number
         let end = srt.find(|c: char| !c.is_ascii_digit()).unwrap_or(srt.len());
@@ -153,45 +153,21 @@ fn is_blank(line: &str) -> bool {
     line.bytes().all(|b| matches!(b, b' ' | b'\t'))
 }
 
-/// Skips leading blank lines, returning the remaining input and whether any of
-/// the skipped lines was empty, as opposed to containing only whitespace.
-fn skip_blank_lines(mut s: &str) -> (&str, bool) {
-    let mut found_empty = false;
+/// Skips leading blank lines, returning the remaining input.
+fn skip_blank_lines(mut s: &str) -> &str {
     while s.starts_with([' ', '\t', '\r', '\n']) {
-        // only look at the start of the line, since most lines aren't blank
-        let end = s.trim_start_matches([' ', '\t']).trim_start_matches('\r');
-        let rest = match end.strip_prefix('\n') {
-            Some(rest) => rest,
-            None if end.is_empty() => end,
-            None => break,
-        };
-        found_empty |= s.starts_with(['\r', '\n']);
+        let (line, rest) = split_line(s);
+        if !is_blank(line) {
+            break;
+        }
         s = rest;
     }
-    (s, found_empty)
-}
-
-/// Returns whether `line` resembles a pair of timestamps.
-///
-/// This is deliberately loose, so that a malformed subtitle is reported as an
-/// error instead of being taken for the previous one's text.
-fn resembles_timestamps(line: &str) -> bool {
-    line.starts_with(|c: char| c.is_ascii_digit()) && line.contains("->")
+    s
 }
 
 fn is_number(line: &str) -> bool {
     let digits = line.trim_end_matches([' ', '\t']);
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
-}
-
-/// Returns whether two lines resemble a sequence number and timestamps.
-///
-/// Like [`resembles_timestamps`], this is deliberately loose.
-fn resembles_header(number: &str, timestamps: &str) -> bool {
-    let has_hours = timestamps
-        .split_once(':')
-        .is_some_and(|(hours, _)| is_number(hours) && !hours.ends_with([' ', '\t']));
-    is_number(number) && (has_hours || timestamps.contains("->"))
 }
 
 /// Returns whether two lines are the sequence number and timestamps of a subtitle.
@@ -209,62 +185,42 @@ fn is_header(number: &str, timestamps: &str) -> bool {
 /// Splits `s`, the input following a timestamp line, into the subtitle's text
 /// and the input following the blank lines that end it.
 ///
-/// Blank lines end the text only if the end of input follows, or anything that
-/// resembles another subtitle. Otherwise they're kept as part of it, except that an
-/// empty line before any text is skipped. Another subtitle also ends the text
-/// without a blank line before it, but only if its sequence number and timestamps
-/// are valid.
+/// The first empty line ends the text. Another subtitle also does, but only if its
+/// sequence number and timestamps are valid. Lines that contain only whitespace are
+/// a part of the text, unless they're at the end of it.
 fn split_text(s: &str) -> (&str, &str) {
-    let (first, found_empty) = skip_blank_lines(s);
-    let text = if found_empty { first } else { s };
-
     // the end of the last line that isn't blank
     let mut end = 0;
-    // where the text ended and the input continued at the last blank lines
-    let (mut blank_end, mut after) = (0, first);
-    // how many lines there were since then
-    let mut lines = if first.len() < s.len() { 0 } else { 2 };
     // the previous line, where it starts, and the end of the text before it
     let mut previous = ("", s, 0);
 
-    let mut remaining = first;
+    let mut remaining = s;
     while !remaining.is_empty() {
         let (line, rest) = split_line(remaining);
-        let next_line = split_line(rest).0;
-        if (lines < 2 && resembles_timestamps(line))
-            || (lines == 0 && resembles_header(line, next_line))
-        {
-            return (&text[..blank_end], after);
+        if line.is_empty() {
+            return (&s[..end], skip_blank_lines(rest));
         }
         if is_header(previous.0, line) {
-            return (&text[..previous.2], previous.1);
+            return (&s[..previous.2], previous.1);
         }
         previous = (line, remaining, end);
-        end = text.len() - remaining.len() + line.len();
-        lines += 1;
-
-        (remaining, _) = skip_blank_lines(rest);
-        if remaining.len() < rest.len() {
-            (blank_end, after, lines) = (end, remaining, 0);
-            previous.0 = "";
+        if !is_blank(line) {
+            end = s.len() - remaining.len() + line.len();
         }
+        remaining = rest;
     }
 
-    (&text[..end], remaining)
+    (&s[..end], "")
 }
 
 /// Appends subtitle text to `out`.
 ///
-/// If it contains any empty lines, or anything that would end the subtitle early,
+/// If it contains anything that would end the subtitle early, such as an empty line,
 /// this removes all blank lines, and adds a space before each sequence number that
 /// would still start another subtitle.
 fn push_text(out: &mut String, text: &str) {
     let (parsed, rest) = split_text(text);
-    let mut complete_lines = text
-        .split_inclusive('\n')
-        .filter(|line| line.ends_with('\n'));
-    let has_empty_line = complete_lines.any(|line| split_line(line).0.is_empty());
-    if rest.is_empty() && !has_empty_line {
+    if rest.is_empty() {
         out.push_str(parsed);
         return;
     }

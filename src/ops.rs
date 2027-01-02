@@ -10,7 +10,7 @@ pub(crate) trait Ops: Copy {
     /// Returns a bit for each of the first 64 bytes that's an LF and is followed
     /// by a space or control character, or that starts a `->`.
     ///
-    /// Only after the former may the next line be blank, and only a line with the
+    /// Only after the former may the next line be empty, and only a line with the
     /// latter may be the timestamps of a subtitle. So only these may end a text.
     fn possible_ends(self, window: &[u8; 65]) -> u64;
 
@@ -19,9 +19,6 @@ pub(crate) trait Ops: Copy {
 
     /// Like [`Ops::possible_ends`], for the first 16 bytes.
     fn possible_ends_16(self, window: &[u8; 17]) -> u64;
-
-    /// Returns which bytes are of each class.
-    fn classify(self, block: &[u8; 64]) -> Classes;
 
     /// Parses a line of timestamps, without its line ending.
     fn parse_times(self, line: &[u8; 29]) -> Option<(Timestamp, Timestamp)>;
@@ -34,13 +31,6 @@ pub(crate) trait Ops: Copy {
     /// This keeps uncommon code from slowing down a loop around it. `f` must be
     /// `#[inline(always)]` to make use of SIMD instructions.
     fn outlined<R>(self, f: impl FnOnce() -> R) -> R;
-}
-
-/// A bit for each byte of a block, for each class.
-#[derive(Debug, PartialEq)]
-pub(crate) struct Classes {
-    pub lf: u64,
-    pub digit: u64,
 }
 
 /// What's subtracted from both halves of a line of timestamps, which overlap...

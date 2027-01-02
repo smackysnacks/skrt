@@ -3,7 +3,7 @@
 
 use crate::{
     Timestamp,
-    ops::{Classes, LIMIT, Ops, TEMPLATE},
+    ops::{LIMIT, Ops, TEMPLATE},
 };
 
 #[derive(Clone, Copy)]
@@ -23,14 +23,6 @@ impl Ops for Portable {
     #[inline(always)]
     fn possible_ends_16(self, window: &[u8; 17]) -> u64 {
         bitmask::<16>(|i| is_possible_end(window[i], window[i + 1]))
-    }
-
-    #[inline(always)]
-    fn classify(self, block: &[u8; 64]) -> Classes {
-        Classes {
-            lf: bitmask::<64>(|i| block[i] == b'\n'),
-            digit: bitmask::<64>(|i| block[i].wrapping_sub(b'0') <= 9),
-        }
     }
 
     #[inline(always)]

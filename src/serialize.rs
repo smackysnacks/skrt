@@ -3,8 +3,7 @@
 use crate::{
     Subtitle,
     ops::Ops,
-    parse::{find_text, is_blank, is_header, skip_blank_lines, trim_cr},
-    portable::is_possible_end,
+    parse::{find_possible_end, find_text, is_blank, is_header, skip_blank_lines, trim_cr},
 };
 
 #[inline(always)]
@@ -157,57 +156,17 @@ fn is_common<O: Ops>(ops: O, text: &[u8]) -> bool {
         && find_possible_end(ops, text).is_none()
 }
 
-/// Finds the first LF that's followed by a space or control character, or `->`.
-///
-/// Only after the former may the next line be blank.
-#[inline(always)]
-fn find_possible_end<O: Ops>(ops: O, b: &[u8]) -> Option<usize> {
-    let position = |base: usize, ends: u64| {
-        (ends != 0).then(
-            #[inline(always)]
-            || base + ends.trailing_zeros() as usize,
-        )
-    };
-
-    // the last window overlaps with the previous one, instead of handling the rest separately
-    if let (Some(first), Some(last)) = (b.first_chunk(), b.last_chunk::<33>()) {
-        let mut found = position(0, ops.possible_ends_32(first));
-        let mut i = 32;
-        while found.is_none()
-            && i + 33 < b.len()
-            && let Some(window) = b[i..].first_chunk()
-        {
-            found = position(i, ops.possible_ends_32(window));
-            i += 32;
-        }
-        return found.or_else(
-            #[inline(always)]
-            || position(b.len() - 33, ops.possible_ends_32(last)),
-        );
-    }
-    if let (Some(first), Some(last)) = (b.first_chunk(), b.last_chunk::<17>()) {
-        return position(0, ops.possible_ends_16(first)).or_else(
-            #[inline(always)]
-            || position(b.len() - 17, ops.possible_ends_16(last)),
-        );
-    }
-    b.windows(2).position(|w| is_possible_end(w[0], w[1]))
-}
-
 /// Appends subtitle text to `out`.
 ///
-/// If it contains any empty lines, or anything that would end the subtitle early,
+/// If it contains anything that would end the subtitle early, such as an empty line,
 /// this removes all blank lines, and adds a space before each sequence number that
 /// would still start another subtitle.
 #[inline(always)]
 fn push_text<O: Ops>(ops: O, out: &mut String, text: &str) {
-    let b = text.as_bytes();
-    if !has_empty_line(ops, b) {
-        let found = find_text(ops, b);
-        if found.next == text.len() {
-            out.push_str(&text[found.start..found.end]);
-            return;
-        }
+    let found = find_text(ops, text.as_bytes());
+    if found.next == text.len() {
+        out.push_str(&text[..found.end]);
+        return;
     }
 
     let start = out.len();
@@ -215,26 +174,6 @@ fn push_text<O: Ops>(ops: O, out: &mut String, text: &str) {
     if text.contains("->") {
         let text = out.split_off(start);
         push_without_headers(out, &text);
-    }
-}
-
-/// Returns whether any line of `text` is empty, not counting what's after the last
-/// LF.
-#[inline(always)]
-fn has_empty_line<O: Ops>(ops: O, text: &[u8]) -> bool {
-    // always the start of a line, or within a line that isn't empty
-    let mut pos = 0;
-    loop {
-        let crs = text[pos..].iter().take_while(|&&b| b == b'\r').count();
-        let is_start = pos == 0 || text[pos - 1] == b'\n';
-        if is_start && text.get(pos + crs) == Some(&b'\n') {
-            return true;
-        }
-        pos += crs;
-        match find_possible_end(ops, &text[pos..]) {
-            Some(found) => pos += found + 1,
-            None => return false,
-        }
     }
 }
 

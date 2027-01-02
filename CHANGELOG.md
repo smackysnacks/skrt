@@ -28,9 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Srt::try_parse` reports `InvalidSequenceNumber` instead of `ExpectedNewline`
   when a sequence number is directly followed by other characters, such as when
   a subtitle has no sequence number and starts with its timestamps.
-- `Srt::try_parse` keeps blank lines as part of a subtitle's text, unless the end
-  of the input follows, or anything that resembles another subtitle. Other text
-  after an empty line previously failed with `InvalidSequenceNumber`.
+- An empty line directly after a subtitle's timestamps now ends it, like it does
+  anywhere else. Previously `Srt::try_parse` made it a part of the text.
 - `Srt::try_parse` only reports `UnexpectedEof` if the input ends within something
   that's valid so far. Otherwise it reports what's invalid, and where.
 - `Srt::serialize` adds a space before a line of a subtitle's text if it would
@@ -49,17 +48,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subtitles, which previously failed with `InvalidSequenceNumber`.
 - `Srt::try_parse` no longer merges a subtitle into the text of the previous one
   when the previous one has no text, or when the line separating them contains
-  spaces or tabs or has a different line ending than the line before it. If the
-  second subtitle is malformed, that's now reported as an error.
+  spaces or tabs or has a different line ending than the line before it.
 - `Srt::try_parse` recognizes a subtitle without a blank line before it, which
   was previously merged into the text of the previous one.
-- `Srt::try_parse` skips empty lines between a subtitle's timestamps and its
-  text. Previously a single one became part of the text, and more than one
-  failed with `InvalidSequenceNumber`.
-- `Srt::serialize` removes blank lines from a subtitle's text when any of them
-  is empty, or when anything would end the subtitle early, which previously
-  produced files that `Srt::try_parse` rejected. It always removes the ones at
-  the end.
+- `Srt::serialize` removes blank lines from a subtitle's text if any of them would
+  end it early, which previously produced files that `Srt::try_parse` rejected. It
+  always removes the ones at the end.
 
 ## [0.1.1] - 2026-01-20
 

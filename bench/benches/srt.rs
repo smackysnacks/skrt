@@ -65,7 +65,7 @@ fn parse(c: &mut Criterion) {
         ("film_crlf", file(FILM, ENGLISH).replace('\n', "\r\n")),
         ("film_non_ascii", file(FILM, JAPANESE)),
         ("long_text", file(10, &"All work and no play\n".repeat(500))),
-        // each whitespace-only line may or may not end the subtitle
+        // the whitespace-only lines are a part of the text
         ("whitespace_lines", file(1, &"A\n \n".repeat(25_000))),
     ];
 

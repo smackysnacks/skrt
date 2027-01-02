@@ -1,13 +1,19 @@
-//! Checks how the library handles the files in `tests/samples`.
+//! Checks how the library handles the files in `tests/samples`, `tests/invalid` and
+//! `tests/merged`.
 //!
-//! Every file in there must parse. There's no need to list new ones anywhere.
+//! There's no need to list new ones anywhere:
+//! - The ones in `samples` must parse.
+//! - The ones in `invalid` must not.
+//! - The ones in `merged` contain something malformed that's taken for text, because
+//!   there's no empty line before it. So there isn't any error, and the text file next
+//!   to each of them lists the subtitles instead.
 //!
 //! The samples of a scene in a bike shop and `edge-cases.srt` are free to use, and
 //! from <https://dualsubtitles.io/formats/sample-subtitle-files>.
 
 mod reference;
 
-use skrt::{Srt, Timestamp};
+use skrt::Srt;
 use std::{fs, path::Path};
 
 /// Decodes a file, which the library leaves to its users.
@@ -41,30 +47,31 @@ fn check(input: &str) -> Result<(), String> {
     if serialized != reference::serialize(&srt) {
         return Err("serialized differently than by the reference".into());
     }
-    if Srt::try_parse(&serialized).map(|srt| contents(&srt)) != Ok(contents(&srt)) {
+    if Srt::try_parse(&serialized) != Ok(srt) {
         return Err("changed by being serialized and parsed again".into());
     }
     Ok(())
 }
 
-/// Returns everything in `srt` except for blank lines and line endings, which may be
-/// removed from text when it's serialized.
-fn contents(srt: &Srt<'_>) -> Vec<(usize, Timestamp, Timestamp, Vec<String>)> {
-    let lines = |text: &str| {
-        let lines = text.split('\n').map(|line| line.trim_end_matches('\r'));
-        let lines = lines.filter(|line| !line.trim_matches([' ', '\t']).is_empty());
-        lines.map(str::to_owned).collect()
-    };
-    srt.iter()
-        .map(|s| (s.seq(), s.start(), s.end(), lines(s.text())))
-        .collect()
+/// Checks that the text file next to the sample at `path` contains `actual`.
+fn check_text_file(path: &Path, actual: &str) -> Result<(), String> {
+    let path = path.with_extension("txt");
+    let expected = fs::read_to_string(&path).unwrap_or_else(|e| format!("({e})\n"));
+    if actual != expected {
+        let name = path.file_name().unwrap().display();
+        return Err(format!(
+            "different than in {name}\nexpected:\n{expected}actual:\n{actual}"
+        ));
+    }
+    Ok(())
 }
 
-#[test]
-fn samples() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/samples");
+/// Runs `check` with the path and contents of every sample in a directory.
+fn check_all(dir: &str, check: impl Fn(&Path, &str) -> Result<(), String>) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
     let entries = fs::read_dir(dir).unwrap();
     let mut paths: Vec<_> = entries.map(|entry| entry.unwrap().path()).collect();
+    paths.retain(|path| path.extension().is_some_and(|extension| extension == "srt"));
     paths.sort();
     assert!(!paths.is_empty());
 
@@ -72,7 +79,7 @@ fn samples() {
     let mut problems = Vec::new();
     for path in paths {
         let bytes = fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        if let Err(problem) = check(&decode(&bytes)) {
+        if let Err(problem) = check(&path, &decode(&bytes)) {
             let name = path.file_name().unwrap().display();
             problems.push(format!("{name}: {problem}"));
         }
@@ -80,15 +87,48 @@ fn samples() {
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
 }
 
+#[test]
+fn samples() {
+    check_all("tests/samples", |_, input| check(input));
+}
+
+#[test]
+fn invalid() {
+    check_all("tests/invalid", |_, input| {
+        let Err(err) = Srt::try_parse(input) else {
+            return Err("parsed, but shouldn't have".into());
+        };
+        let expected = reference::parse(input);
+        if expected != Err(err.clone()) {
+            return Err(format!("{err:?}, but the reference returned {expected:?}"));
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn merged() {
+    check_all("tests/merged", |path, input| {
+        check(input)?;
+        let srt = Srt::try_parse(input).unwrap();
+        let subtitles = srt.iter().map(|s| format!("{}: {:?}\n", s.seq(), s.text()));
+        check_text_file(path, &subtitles.collect::<String>())
+    });
+}
+
 /// Checks the sample with the most deviations against how its authors read it, which
 /// is explained at <https://dualsubtitles.io/formats/srt>.
 ///
-/// The only difference is that they read `00:00:01,5` as one and a half seconds. Here
-/// it's 5 milliseconds after the first second, like in FFmpeg and VLC.
+/// There are two differences:
+/// - They keep the empty line within its text, like some players do. Here it ends the
+///   subtitle, so this only checks the rest.
+/// - They read `00:00:01,5` as one and a half seconds. Here it's 5 milliseconds after
+///   the first second, like in FFmpeg and VLC.
 #[test]
 fn edge_cases() {
-    let data = include_str!("samples/edge-cases.srt");
-    let srt = Srt::try_parse(data).unwrap();
+    let data = include_str!("invalid/edge-cases.srt");
+    let data = data.replace("Line one\r\n\r\n", "Line one\r\n");
+    let srt = Srt::try_parse(&data).unwrap();
     let subtitles: Vec<_> = srt
         .iter()
         .map(|s| {
@@ -109,7 +149,7 @@ fn edge_cases() {
                 "<font color=\"#ffe36e\">Ticket</font> {\\an8}number?"
             ),
             (2, 3_400, 4_600, "42"),
-            (3, 5_000, 7_000, "Line one\r\n\r\nline after a blank line"),
+            (3, 5_000, 7_000, "Line one\r\nline after a blank line"),
             (4, 7_200, 9_000, "No blank line before this cue's number."),
             (5, 3_723_450, 3_725_900, "A cue after the one-hour mark."),
         ],

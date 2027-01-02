@@ -4,7 +4,7 @@ use fearless_simd::{prelude::*, u8x16, u8x32, u16x8, u16x16};
 
 use crate::{
     Timestamp,
-    ops::{Classes, LIMIT, Ops, TEMPLATE},
+    ops::{LIMIT, Ops, TEMPLATE},
 };
 
 /// Uses the instructions that `S` stands for.
@@ -29,17 +29,6 @@ impl<S: fearless_simd::Simd> Ops for Simd<S> {
     #[inline(always)]
     fn possible_ends_16(self, window: &[u8; 17]) -> u64 {
         possible_ends::<S, u8x16<S>>(self.0, window)
-    }
-
-    #[inline(always)]
-    fn classify(self, block: &[u8; 64]) -> Classes {
-        let (mut lf, mut digit) = (0, 0);
-        for i in (0..64).step_by(S::u8s::LEN) {
-            let bytes = S::u8s::from_slice(self.0, &block[i..i + S::u8s::LEN]);
-            lf |= bytes.simd_eq(b'\n').to_bitmask() << i;
-            digit |= (bytes - b'0').simd_le(9).to_bitmask() << i;
-        }
-        Classes { lf, digit }
     }
 
     #[inline(always)]
@@ -210,7 +199,6 @@ mod tests {
                 0 => random(256) as u8,
                 _ => b"\n\n\r \t!/09:\0\x0b\x1f-->>"[random(17)],
             });
-            let block = window.first_chunk().unwrap();
             let window_32 = window.first_chunk().unwrap();
             let window_16 = window.first_chunk().unwrap();
             for level in levels() {
@@ -219,7 +207,6 @@ mod tests {
                     assert_eq!(Portable.possible_ends(&window), simd.possible_ends(&window));
                     assert_eq!(Portable.possible_ends_32(window_32), simd.possible_ends_32(window_32));
                     assert_eq!(Portable.possible_ends_16(window_16), simd.possible_ends_16(window_16));
-                    assert_eq!(Portable.classify(block), simd.classify(block));
                 });
             }
         }

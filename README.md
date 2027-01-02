@@ -128,21 +128,20 @@ This crate handles common real-world variations:
 - Separator lines that contain spaces or tabs
 - Subtitles without any text
 - Files that don't end with a trailing blank line
-- Blank lines within a subtitle's text, and missing ones between subtitles
+- Missing blank lines between subtitles
 - Timestamps with a single digit for hours, a period instead of a comma, or fewer than three digits for milliseconds. Like in FFmpeg
   and VLC, `00:00:01,5` is 1.005 seconds rather than one and a half.
 
-Blank lines end a subtitle only if another subtitle or the end of the file follows. Otherwise they're kept as part of the text,
-except that the ones between the timestamps and the text are skipped if any of them are empty.
+There's no official specification of SRT, but descriptions of it agree that an empty line ends a subtitle. So anything after one has
+to be another subtitle, and results in an error otherwise. Some programs take it for more text instead, which hides mistakes.
 
-After a blank line, anything that resembles another subtitle is taken for one, so that it results in an error if it's malformed.
-That's the case if one of the next two lines starts with a digit and contains `->`, or if the next line is a number and the one
-after it contains `->` or starts with digits and a colon. Without a blank line before it, another subtitle is only recognized if
-its sequence number and timestamps are valid.
+Without an empty line between them, another subtitle is only recognized if its sequence number and timestamps are valid. Otherwise
+it's taken for text, since there's no way to tell the difference. Lines that contain only spaces or tabs are a part of the text too,
+except at its end.
 
-Not every program accepts empty lines within a subtitle's text. If there are any, or anything else would end the subtitle early,
-`serialize` removes all blank lines from its text. If the text contains the sequence number and timestamps of another subtitle,
-`serialize` also adds a space before the number, so that they aren't taken for one. Blank lines at the end of text are always removed.
+If a subtitle's text contains an empty line, or anything else that would end it early, `serialize` removes all blank lines from it.
+If the text contains the sequence number and timestamps of another subtitle, `serialize` also adds a space before the number, so
+that they aren't taken for one. Blank lines at the end of text are always removed.
 
 ## Development
 
@@ -156,8 +155,15 @@ To measure the `simd` feature, run `cargo bench --manifest-path bench/Cargo.toml
 
 ### Sample Files
 
-`tests/samples` contains SRT files that must all parse. The tests pick up any that are added there automatically. Files can be
-UTF-8 or UTF-16. Any other encoding works too, but its non-ASCII characters are replaced before parsing.
+The tests pick up any SRT files that are added to these directories automatically:
+
+- `tests/samples`: files that must parse
+- `tests/invalid`: files that must not parse
+- `tests/merged`: malformed files that parse anyway, because what's wrong with them can't be told apart from text. The text file next
+  to each of them lists the subtitles.
+
+If a text file is missing or different, the tests fail and print what it should contain. Files can be UTF-8 or UTF-16. Any other
+encoding works too, but its non-ASCII characters are replaced before parsing.
 
 ### Fuzz Testing
 
