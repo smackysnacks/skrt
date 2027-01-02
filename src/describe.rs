@@ -413,6 +413,23 @@ mod tests {
     }
 
     #[test]
+    fn columns_count_characters() {
+        // the parser never reports these, since only text can contain such characters
+        for (input, position, expected) in [
+            ("日本é!", 8, "line 1, column 4: "),
+            ("1\né日本\n", 7, "line 2, column 3: "),
+            ("\u{feff}日本\n", 6, "line 1, column 2: "),
+        ] {
+            let description = SrtError::InvalidSequenceNumber { position }.describe(input);
+            assert!(description.starts_with(expected), "{description}");
+            let columns = expected.split(' ').nth(3).unwrap();
+            let column: usize = columns.trim_end_matches(':').parse().unwrap();
+            let caret = description.lines().last().unwrap();
+            assert_eq!(format!("{}^", " ".repeat(2 + column - 1)), caret);
+        }
+    }
+
+    #[test]
     fn long_lines_are_cut_off() {
         let data = format!("1\n{}", "é".repeat(1_000_000));
         let description = Srt::try_parse(&data).unwrap_err().describe(&data);
