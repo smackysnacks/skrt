@@ -113,19 +113,19 @@ fn explain_eof(input: &str) -> Problem {
 }
 
 fn explain_sequence_number(before: &str, rest: &str) -> Problem {
-    let digits = count_digits(rest);
-    let after = &rest[digits..];
-
-    if resembles_timestamps(rest) {
-        let previous = last_line(before.trim_end_matches(WHITESPACE)).trim_start_matches(BOM);
-        let is_number = !previous.is_empty() && count_digits(previous) == previous.len();
-        let reason = if is_number {
+    let contents = rest.trim_start_matches([' ', '\t']);
+    let spaces = rest.len() - contents.len();
+    if resembles_timestamps(contents) {
+        let reason = if ends_with_next_number(before) {
             "there can't be a blank line between it and the timestamps"
         } else {
             "the number above these timestamps is missing"
         };
-        return (0, reason.into());
+        return (spaces, reason.into());
     }
+
+    let digits = count_digits(rest);
+    let after = &rest[digits..];
     if let Some(reason) = explain_text_after_end(before, rest) {
         return (0, reason);
     }
@@ -141,8 +141,6 @@ fn explain_sequence_number(before: &str, rest: &str) -> Problem {
         return (0, "this is a WebVTT file instead of an SRT file".into());
     }
 
-    let contents = rest.trim_start_matches([' ', '\t']);
-    let spaces = rest.len() - contents.len();
     if spaces > 0 && count_digits(contents) > 0 {
         return (0, "there can't be any whitespace before it".into());
     }
@@ -275,6 +273,26 @@ fn found(rest: &str) -> String {
         Some(c) if !is_at_line_end(rest) => format!("found {c:?}"),
         _ => "the line ends here".into(),
     }
+}
+
+/// Returns whether the last line of `before` that isn't blank is the number that
+/// follows the previous subtitle's.
+///
+/// The parser takes it for text if there's no blank line before it. Any other number
+/// most likely is text.
+fn ends_with_next_number(before: &str) -> bool {
+    let parse_number = |line: &str| {
+        let line = line.trim_end_matches(WHITESPACE);
+        let is_number = count_digits(line) == line.len();
+        is_number.then(|| line.parse::<usize>().ok()).flatten()
+    };
+    let before = before.trim_start_matches(BOM).trim_end_matches(WHITESPACE);
+    let mut lines = before.rsplit('\n');
+    let last = lines.next().and_then(parse_number);
+
+    let mut lines = lines.skip_while(|line| !(line.contains("-->") && resembles_timestamps(line)));
+    let previous = lines.nth(1).and_then(parse_number);
+    previous.is_some_and(|n| last.is_some() && n.checked_add(1) == last)
 }
 
 /// Explains an invalid sequence number, if it looks like it's meant to be text.
