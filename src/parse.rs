@@ -7,7 +7,7 @@
 //! Subtitles in the most common form are then parsed by [`common_subtitle`]. It
 //! leaves anything unusual to [`any_subtitle`].
 
-use crate::{Result, Srt, SrtError, Subtitle, Timestamp, ops::Ops};
+use crate::{Coordinates, Result, Srt, SrtError, Subtitle, Timestamp, ops::Ops};
 
 #[inline(always)]
 pub(crate) fn parse<O: Ops>(ops: O, srt: &str) -> Result<Srt<'_>> {
@@ -179,9 +179,9 @@ fn common_subtitle<O: Ops>(
     let (seq, digits) = common_seq(header.first_chunk()?)?;
     let times = digits + line_ending(header, digits)?;
     let times_end = times + 29;
-    let (start_time, end_time) = ops.parse_times(header[times..].first_chunk()?)?;
-
+    // this is first because it's what fails if there are coordinates
     let text_start = pos + times_end + line_ending(header, times_end)?;
+    let (start_time, end_time) = ops.parse_times(header[times..].first_chunk()?)?;
     if end < text_start {
         return None;
     }
@@ -208,6 +208,7 @@ fn common_subtitle<O: Ops>(
         seq,
         start: start_time,
         end: end_time,
+        coordinates: None,
         text: srt[text_start..text_end].into(),
     };
     Some((subtitle, next))
@@ -257,7 +258,7 @@ fn any_subtitle<O: Ops>(ops: O, original: &str, pos: usize) -> Result<(Subtitle<
     let pos = |remaining: &str| original.len() - remaining.len();
 
     // sequence number
-    let (seq, len) = parse_seq(srt.as_bytes())
+    let (seq, len) = parse_number(srt.as_bytes())
         .filter(|&(_, len)| {
             matches!(
                 srt.as_bytes().get(len),
@@ -285,6 +286,10 @@ fn any_subtitle<O: Ops>(ops: O, original: &str, pos: usize) -> Result<(Subtitle<
     // time end
     let (end, len) = parse_time(srt, pos(srt))?;
     srt = &srt[len..];
+
+    // coordinates, which most subtitles don't have
+    let (coordinates, len) = parse_coordinates(srt.as_bytes(), pos(srt))?;
+    srt = &srt[len..];
     let discard = newline_discard(srt, pos(srt))?;
     srt = &srt[discard..];
 
@@ -294,6 +299,7 @@ fn any_subtitle<O: Ops>(ops: O, original: &str, pos: usize) -> Result<(Subtitle<
         seq,
         start,
         end,
+        coordinates,
         text: srt[..text.end].into(),
     };
     Ok((subtitle, pos(srt) + text.next))
@@ -301,13 +307,13 @@ fn any_subtitle<O: Ops>(ops: O, original: &str, pos: usize) -> Result<(Subtitle<
 
 const TIME_SEPARATOR: &str = " --> ";
 
-/// Parses the sequence number that `b` starts with, returning it and its length.
-fn parse_seq(b: &[u8]) -> Option<(usize, usize)> {
+/// Parses the number that `b` starts with, returning it and its length.
+fn parse_number(b: &[u8]) -> Option<(usize, usize)> {
     let len = b.iter().take_while(|b| b.is_ascii_digit()).count();
-    let seq = b[..len].iter().try_fold(0_usize, |seq, b| {
-        seq.checked_mul(10)?.checked_add(usize::from(b - b'0'))
+    let number = b[..len].iter().try_fold(0_usize, |number, b| {
+        number.checked_mul(10)?.checked_add(usize::from(b - b'0'))
     })?;
-    (len > 0).then_some((seq, len))
+    (len > 0).then_some((number, len))
 }
 
 /// Parses the timestamp that `s` starts with, returning it and its length.
@@ -363,6 +369,61 @@ fn parse_valid_time(b: &[u8]) -> Option<(Timestamp, usize)> {
         milliseconds,
     };
     Some((time, len))
+}
+
+/// Parses the coordinates that `b`, which follows the timestamps, starts with.
+/// Returns them and their length, including the whitespace before them.
+///
+/// They're optional, but `X1:` after whitespace can't be the start of anything else.
+fn parse_coordinates(b: &[u8], position: usize) -> Result<(Option<Coordinates>, usize)> {
+    let spaces = count_spaces(b);
+    if spaces == 0 || b.get(spaces) != Some(&b'X') {
+        return Ok((None, 0));
+    }
+    match parse_valid_coordinates(b) {
+        Ok((coordinates, len)) => Ok((Some(coordinates), len)),
+        Err(EndsTooEarly(true)) => Err(SrtError::UnexpectedEof),
+        Err(_) if b[spaces..].starts_with(b"X1:") => Err(SrtError::InvalidCoordinates {
+            position: position + spaces,
+        }),
+        Err(_) => Ok((None, 0)),
+    }
+}
+
+/// Whether coordinates are only invalid because the input ends before they do.
+struct EndsTooEarly(bool);
+
+/// Like [`parse_coordinates`], if there have to be any.
+fn parse_valid_coordinates(b: &[u8]) -> std::result::Result<(Coordinates, usize), EndsTooEarly> {
+    let mut rest = b;
+    let mut next = |name: &[u8]| {
+        let contents = &rest[count_spaces(rest)..];
+        let has_space = contents.len() < rest.len();
+        let (value, len) = contents
+            .strip_prefix(name)
+            .filter(|_| has_space)
+            .and_then(parse_number)
+            .and_then(|(number, len)| Some((u32::try_from(number).ok()?, len)))
+            .ok_or_else(|| {
+                // this is also the case if only the number is missing
+                let is_start = has_space && name.starts_with(contents);
+                EndsTooEarly(is_start || contents.is_empty())
+            })?;
+        rest = &contents[name.len() + len..];
+        Ok(value)
+    };
+    let coordinates = Coordinates {
+        x1: next(b"X1:")?,
+        x2: next(b"X2:")?,
+        y1: next(b"Y1:")?,
+        y2: next(b"Y2:")?,
+    };
+    Ok((coordinates, b.len() - rest.len()))
+}
+
+/// Returns how many spaces and tabs `b` starts with.
+fn count_spaces(b: &[u8]) -> usize {
+    b.iter().take_while(|b| matches!(b, b' ' | b'\t')).count()
 }
 
 /// Returns the length of the line ending that `s` starts with, along with any
@@ -506,8 +567,7 @@ fn is_empty_line(b: &[u8], pos: usize) -> bool {
 
 /// Returns whether the line at `pos` has nothing but whitespace and a line ending.
 fn is_blank_line(b: &[u8], pos: usize) -> bool {
-    let is_space = |b: &&u8| matches!(b, b' ' | b'\t');
-    is_empty_line(b, pos + b[pos..].iter().take_while(is_space).count())
+    is_empty_line(b, pos + count_spaces(&b[pos..]))
 }
 
 /// Returns the line that starts at `pos`, without its LF.
@@ -518,14 +578,17 @@ fn line_at(b: &[u8], pos: usize) -> &[u8] {
 }
 
 /// Returns whether two lines, without their LFs, are the sequence number and
-/// timestamps of a subtitle, so that [`any_subtitle`] accepts them.
+/// timestamps of a subtitle, so that [`any_subtitle`] accepts them. The latter may
+/// include coordinates.
 pub(crate) fn is_header(number: &[u8], timestamps: &[u8]) -> bool {
     let is_valid = || {
-        let (_, len) = parse_seq(number)?;
+        let (_, len) = parse_number(number)?;
         let (_, start_len) = parse_valid_time(timestamps)?;
         let rest = timestamps[start_len..].strip_prefix(TIME_SEPARATOR.as_bytes())?;
         let (_, end_len) = parse_valid_time(rest)?;
-        Some(is_blank(&number[len..]) && is_blank(&rest[end_len..]))
+        let rest = &rest[end_len..];
+        let coordinates_len = parse_valid_coordinates(rest).map_or(0, |(_, len)| len);
+        Some(is_blank(&number[len..]) && is_blank(&rest[coordinates_len..]))
     };
     is_valid() == Some(true)
 }

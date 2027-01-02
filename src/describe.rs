@@ -28,6 +28,7 @@ pub(crate) fn describe(error: &SrtError, input: &str) -> String {
         SrtError::UnexpectedEof => Some(explain_eof(before)),
         SrtError::InvalidSequenceNumber { .. } => Some(explain_sequence_number(before, rest)),
         SrtError::InvalidTimestamp { .. } => explain_timestamp(before, rest),
+        SrtError::InvalidCoordinates { .. } => explain_coordinates(rest),
         SrtError::ExpectedTimeSeparator { .. } => Some(explain_time_separator(rest)),
         SrtError::ExpectedNewline { .. } => Some(explain_newline(before, rest)),
         SrtError::TimestampOutOfRange
@@ -98,7 +99,8 @@ fn escape(chars: impl Iterator<Item = char>) -> String {
 
 /// Explains why `input` ended too early.
 fn explain_eof(input: &str) -> Problem {
-    // this can only happen within a sequence number, timestamps, or between them
+    // this can only happen within a sequence number, timestamps, coordinates, or
+    // between them
     let input = input.trim_start_matches(BOM).trim_end_matches(WHITESPACE);
     let line = last_line(input);
     let above = &input[..input.len() - line.len()];
@@ -106,6 +108,8 @@ fn explain_eof(input: &str) -> Problem {
     let is_number = count_digits(line) == line.len() && is_blank(line_above);
     let reason = if is_number {
         "the timestamps are missing"
+    } else if line.contains('X') {
+        "the coordinates are incomplete"
     } else {
         "the timestamps are incomplete"
     };
@@ -221,6 +225,45 @@ fn explain_timestamp(before: &str, s: &str) -> Option<Problem> {
     }
 }
 
+/// Explains why `s` doesn't start with valid coordinates.
+///
+/// Returns `None` if it does, in which case the error is from another input.
+fn explain_coordinates(s: &str) -> Option<Problem> {
+    let mut pos = 0;
+    for name in ["X1:", "X2:", "Y1:", "Y2:"] {
+        let after = s[pos..].trim_start_matches([' ', '\t']);
+        let has_space = s.len() - after.len() > pos;
+        if pos > 0 && !has_space && !is_at_line_end(after) {
+            return Some((pos, format!("expected a space, but {}", found(after))));
+        }
+        pos = s.len() - after.len();
+        let Some(number) = after.strip_prefix(name) else {
+            // the names are similar, so the first character isn't enough
+            let end = after.find(WHITESPACE).unwrap_or(after.len());
+            let word = &after[..end];
+            let found = match word.split_inclusive(':').next() {
+                Some(name) => format!("found '{}'", shorten(name)),
+                None => found(after),
+            };
+            return Some((pos, format!("expected '{name}', but {found}")));
+        };
+        pos += name.len();
+
+        let digits = count_digits(number);
+        if number.starts_with('-') && count_digits(&number[1..]) > 0 {
+            return Some((pos, "they can't be negative".into()));
+        }
+        if digits == 0 {
+            return Some((pos, format!("expected a digit, but {}", found(number))));
+        }
+        if number[..digits].parse::<u32>().is_err() {
+            return Some((pos, "the number is too large".into()));
+        }
+        pos += digits;
+    }
+    None
+}
+
 /// Explains why `s`, which follows a start timestamp, isn't an arrow.
 fn explain_time_separator(s: &str) -> Problem {
     if count_digits(s) > 0 {
@@ -233,13 +276,7 @@ fn explain_time_separator(s: &str) -> Problem {
 
     let end = line.find(|c: char| c.is_ascii_digit());
     let found = &line[..end.unwrap_or(line.len())];
-    let ellipsis = if found.chars().nth(20).is_some() {
-        "…"
-    } else {
-        ""
-    };
-    let found = escape(found.chars().take(20));
-    (0, format!("found '{found}{ellipsis}' instead"))
+    (0, format!("found '{}' instead", shorten(found)))
 }
 
 /// Explains why the line doesn't end between `before` and `rest`.
@@ -258,7 +295,12 @@ fn explain_newline(before: &str, rest: &str) -> Problem {
     } else if count_digits(rest) > 0 && line.ends_with(|c: char| c.is_ascii_digit()) {
         TOO_MANY_MILLISECONDS.into()
     } else {
-        format!("{} after the timestamps", found(rest))
+        let previous = if line.contains("X1:") {
+            "coordinates"
+        } else {
+            "timestamps"
+        };
+        format!("{} after the {previous}", found(rest))
     };
     (0, reason)
 }
@@ -266,6 +308,16 @@ fn explain_newline(before: &str, rest: &str) -> Problem {
 const BOM: char = '\u{feff}';
 const WHITESPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 const TOO_MANY_MILLISECONDS: &str = "milliseconds can't have more than 3 digits";
+
+/// Returns the start of `s`, escaped.
+fn shorten(s: &str) -> String {
+    let ellipsis = if s.chars().nth(20).is_some() {
+        "…"
+    } else {
+        ""
+    };
+    escape(s.chars().take(20)) + ellipsis
+}
 
 /// Returns what's at the start of `rest`, as a part of a sentence.
 fn found(rest: &str) -> String {
@@ -348,11 +400,11 @@ fn is_blank(line: &str) -> bool {
     line.trim_matches([' ', '\t']).is_empty()
 }
 
-/// Returns whether an arrow or the end of the line follows, as opposed to more of a
-/// malformed timestamp.
+/// Returns whether an arrow, coordinates or the end of the line follows, as opposed
+/// to more of a malformed timestamp.
 fn is_after_timestamp(s: &str) -> bool {
-    let s = s.trim_start_matches(' ');
-    s.starts_with('-') || is_at_line_end(s)
+    let s = s.trim_start_matches([' ', '\t']);
+    s.starts_with('-') || s.starts_with("X1:") || is_at_line_end(s)
 }
 
 fn is_at_line_end(s: &str) -> bool {
@@ -394,6 +446,7 @@ mod tests {
             "\u{feff}1\n",
             "é\u{feff}é\né",
             "1\n00:00:00,000 --> 00:00:01,000\nA\n",
+            "1\n00:00:00,000 --> 00:00:01,000 X1:1 X2:2 Y1:3 Y2:4\nA\n",
             "a\r\r\n\r\r",
         ];
         for input in inputs {
@@ -402,6 +455,7 @@ mod tests {
                     SrtError::UnexpectedEof,
                     SrtError::InvalidSequenceNumber { position },
                     SrtError::InvalidTimestamp { position },
+                    SrtError::InvalidCoordinates { position },
                     SrtError::ExpectedTimeSeparator { position },
                     SrtError::ExpectedNewline { position },
                 ] {

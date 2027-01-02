@@ -1,7 +1,7 @@
 use std::{fmt::Write, hint::black_box};
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use skrt::{Srt, Timestamp};
+use skrt::{Coordinates, Srt, Timestamp};
 
 /// Roughly the number of subtitles in a feature-length film.
 const FILM: usize = 1500;
@@ -64,6 +64,10 @@ fn parse(c: &mut Criterion) {
         ("film_varied", file_with(FILM, varied_text)),
         ("film_crlf", file(FILM, ENGLISH).replace('\n', "\r\n")),
         ("film_non_ascii", file(FILM, JAPANESE)),
+        (
+            "film_coordinates",
+            file(FILM, ENGLISH).replace(",217\n", ",217  X1:072 X2:448 Y1:034 Y2:096\n"),
+        ),
         ("long_text", file(10, &"All work and no play\n".repeat(500))),
         // whitespace-only lines are a part of the text, which can't have more than 12
         (
@@ -85,20 +89,36 @@ fn parse(c: &mut Criterion) {
 
 fn serialize(c: &mut Criterion) {
     type Text = fn(usize) -> String;
-    let inputs: [(_, Text); 3] = [
-        ("film", |_| ENGLISH.to_owned()),
-        ("film_varied", varied_text),
-        ("film_blank_lines", |_| {
-            "The battle for Arrakis\n\ntook everyone".to_owned()
-        }),
+    let coordinates = Coordinates {
+        x1: 72,
+        x2: 448,
+        y1: 34,
+        y2: 96,
+    };
+    let inputs: [(_, Text, _); 4] = [
+        ("film", |_| ENGLISH.to_owned(), None),
+        ("film_varied", varied_text, None),
+        (
+            "film_coordinates",
+            |_| ENGLISH.to_owned(),
+            Some(coordinates),
+        ),
+        (
+            "film_blank_lines",
+            |_| "The battle for Arrakis\n\ntook everyone".to_owned(),
+            None,
+        ),
     ];
 
     let mut group = c.benchmark_group("serialize");
-    for (name, text) in inputs {
+    for (name, text, coordinates) in inputs {
         let mut srt = Srt::new();
         for i in 0..FILM {
             let (start, end) = timestamps(i);
             srt.add_subtitle(start, end, text(i).into());
+        }
+        for subtitle in &mut srt {
+            subtitle.set_coordinates(coordinates);
         }
 
         group.throughput(Throughput::Bytes(srt.serialize().len() as u64));
