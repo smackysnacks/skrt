@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a subtitle has no sequence number and starts with its timestamps.
 - An empty line directly after a subtitle's timestamps now ends it, like it does
   anywhere else. Previously `Srt::try_parse` made it a part of the text.
+- More than 12 lines that contain only spaces or tabs also end a subtitle, since
+  that many are most likely a mistake. Previously there was no limit.
 - `Srt::try_parse` only reports `UnexpectedEof` if the input ends within something
   that's valid so far. Otherwise it reports what's invalid, and where.
 - `Srt::serialize` adds a space before a line of a subtitle's text if it would

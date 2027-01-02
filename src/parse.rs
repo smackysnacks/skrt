@@ -390,13 +390,17 @@ pub(crate) struct Text {
     pub next: usize,
 }
 
+/// The most lines that contain only whitespace in a subtitle's text.
+pub(crate) const MAX_WHITESPACE_LINES: usize = 12;
+
 /// Finds a subtitle's text in `b`, the input that follows a line of timestamps.
 ///
 /// It ends at the first empty line, or the end of the input. Another subtitle also
 /// ends it, but only if its sequence number and timestamps are valid.
 ///
 /// Lines that contain only whitespace don't end it, since that's how some files show
-/// an empty line. They're only removed from the end of the text.
+/// an empty line. They're only removed from the end of the text. But if there are more
+/// than [`MAX_WHITESPACE_LINES`], that's most likely a mistake, so they do end it.
 #[inline(always)]
 pub(crate) fn find_text<O: Ops>(ops: O, b: &[u8]) -> Text {
     if is_empty_line(b, 0) {
@@ -406,6 +410,7 @@ pub(crate) fn find_text<O: Ops>(ops: O, b: &[u8]) -> Text {
         };
     }
 
+    let mut whitespace_lines = usize::from(is_blank_line(b, 0));
     let mut ends = PossibleTextEnds {
         b,
         searched: 0,
@@ -416,7 +421,11 @@ pub(crate) fn find_text<O: Ops>(ops: O, b: &[u8]) -> Text {
     while let Some(found) = ends.next(ops) {
         if b[found] == b'\n' {
             let line = found + 1;
-            if is_empty_line(b, line) {
+            let is_end = is_empty_line(b, line) || {
+                whitespace_lines += usize::from(is_blank_line(b, line));
+                whitespace_lines > MAX_WHITESPACE_LINES
+            };
+            if is_end {
                 return Text {
                     end: trim_blank_lines(b, line),
                     next: skip_blank_lines(b, line),
@@ -493,6 +502,12 @@ impl PossibleTextEnds<'_> {
 fn is_empty_line(b: &[u8], pos: usize) -> bool {
     let crs = b[pos..].iter().take_while(|&&b| b == b'\r').count();
     b.get(pos + crs) == Some(&b'\n')
+}
+
+/// Returns whether the line at `pos` has nothing but whitespace and a line ending.
+fn is_blank_line(b: &[u8], pos: usize) -> bool {
+    let is_space = |b: &&u8| matches!(b, b' ' | b'\t');
+    is_empty_line(b, pos + b[pos..].iter().take_while(is_space).count())
 }
 
 /// Returns the line that starts at `pos`, without its LF.

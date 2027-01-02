@@ -676,7 +676,9 @@ impl<'a> Srt<'a> {
     /// Without an empty line between them, another subtitle also ends the previous
     /// one, but only if its sequence number and timestamps are valid. Otherwise
     /// it's taken for text, since there's no way to tell the difference. Lines that
-    /// contain only spaces or tabs are a part of the text too, except at its end.
+    /// contain only spaces or tabs are a part of the text too, except at its end. If
+    /// there are more than 12, that's most likely a mistake, so the 13th one ends the
+    /// subtitle like an empty line does.
     ///
     /// # Errors
     ///
@@ -1251,6 +1253,60 @@ mod tests {
             let data = format!("1\n00:00:00,000 --> 00:00:01,000\n{text}\n\n");
             assert_eq!(owned(&[(1, text)]), parse_texts(&data));
         }
+    }
+
+    #[test]
+    fn parse_lots_of_whitespace_only_lines() {
+        // the 13th one ends the text, wherever it is
+        for text in [
+            format!("A{}\nB", "\n ".repeat(12)),
+            format!("{}B", " \n".repeat(12)),
+            format!("{}B", "A\n\t\n".repeat(12)),
+            format!("{}B", "A\r\n \r\n".repeat(12)),
+            format!("{}B", " A\n  \n\n".repeat(12).replace("\n\n", "\n")),
+        ] {
+            let data = format!("1\n00:00:00,000 --> 00:00:01,000\n{text}\n\n");
+            assert_eq!(owned(&[(1, &text)]), parse_texts(&data));
+        }
+
+        let second = "2\n00:00:02,000 --> 00:00:03,000\nC";
+        for text in [
+            format!("A\n{}", " \n".repeat(13)),
+            format!("A\n{}", " \n".repeat(1_000)),
+            " \n".repeat(13),
+            "A\n\t\n".repeat(13),
+            "A\r\n \r\n".repeat(13),
+        ] {
+            // it makes no difference if there's nothing else that could be text
+            let data = format!("1\n00:00:00,000 --> 00:00:01,000\n{text}");
+            let expected = (1, text.trim_end().to_owned());
+            assert_eq!(vec![expected.clone()], parse_texts(&data));
+            assert_eq!(
+                vec![expected, (2, "C".to_owned())],
+                parse_texts(&format!("{data}{second}"))
+            );
+
+            let position = data.len();
+            assert_eq!(
+                Err(SrtError::InvalidSequenceNumber { position }),
+                Srt::try_parse(&format!("{data}B\n\n{second}")),
+                "{data:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn serialize_lots_of_whitespace_only_lines() {
+        let mut srt = Srt::new();
+        let time = Timestamp::from_millis(0).unwrap();
+        for blank_lines in [12, 13] {
+            let text = format!("A{}\nB", "\n ".repeat(blank_lines));
+            srt.add_subtitle(time, time, text.into());
+        }
+        let parsed = parse_texts(&srt.serialize());
+        assert_eq!(srt.subtitles[0].text, parsed[0].1);
+        // these would end the subtitle early
+        assert_eq!("A\nB", parsed[1].1);
     }
 
     #[test]

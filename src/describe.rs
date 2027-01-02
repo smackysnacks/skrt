@@ -3,7 +3,7 @@
 //! The parser only reports which part of a subtitle is invalid, since anything more
 //! would slow it down. This looks at that part again to find out what's wrong.
 
-use crate::SrtError;
+use crate::{SrtError, parse::MAX_WHITESPACE_LINES};
 
 /// How much of a line to show before and after an error, in characters.
 const MAX_CONTEXT: usize = 60;
@@ -126,8 +126,8 @@ fn explain_sequence_number(before: &str, rest: &str) -> Problem {
         };
         return (0, reason.into());
     }
-    if is_text_after_empty_line(before, rest) {
-        return (0, TEXT_AFTER_EMPTY_LINE.into());
+    if let Some(reason) = explain_text_after_end(before, rest) {
+        return (0, reason);
     }
     if digits > 0 {
         return if after.is_empty() || after.starts_with(WHITESPACE) {
@@ -252,10 +252,10 @@ fn explain_newline(before: &str, rest: &str) -> Problem {
     } else if !line.contains("-->") {
         if resembles_timestamps(rest) {
             "the timestamps must be on the next line".into()
-        } else if is_text_after_empty_line(&before[..before.len() - line.len()], rest) {
-            TEXT_AFTER_EMPTY_LINE.into()
         } else {
-            format!("{} after the number", found(rest))
+            let before = &before[..before.len() - line.len()];
+            explain_text_after_end(before, rest)
+                .unwrap_or_else(|| format!("{} after the number", found(rest)))
         }
     } else if count_digits(rest) > 0 && line.ends_with(|c: char| c.is_ascii_digit()) {
         TOO_MANY_MILLISECONDS.into()
@@ -268,8 +268,6 @@ fn explain_newline(before: &str, rest: &str) -> Problem {
 const BOM: char = '\u{feff}';
 const WHITESPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 const TOO_MANY_MILLISECONDS: &str = "milliseconds can't have more than 3 digits";
-const TEXT_AFTER_EMPTY_LINE: &str =
-    "an empty line ended the text above, so this must be the next subtitle";
 
 /// Returns what's at the start of `rest`, as a part of a sentence.
 fn found(rest: &str) -> String {
@@ -279,18 +277,35 @@ fn found(rest: &str) -> String {
     }
 }
 
-/// Returns whether an invalid sequence number looks like it's meant to be text.
+/// Explains an invalid sequence number, if it looks like it's meant to be text.
 ///
 /// `before` is everything before its line, and `rest` is the rest of the input.
-fn is_text_after_empty_line(before: &str, rest: &str) -> bool {
-    // there's always an empty line between two subtitles if the second one is invalid
+fn explain_text_after_end(before: &str, rest: &str) -> Option<String> {
     let is_first = before
         .trim_start_matches(BOM)
         .trim_matches(WHITESPACE)
         .is_empty();
     let (line, next) = rest.split_once('\n').unwrap_or((rest, ""));
     let next = first_line(next);
-    !is_first && !line.contains("-->") && !next.contains("-->") && !resembles_timestamps(next)
+    if is_first || line.contains("-->") || next.contains("-->") || resembles_timestamps(next) {
+        return None;
+    }
+
+    // only these end the text if what's after them isn't a valid subtitle
+    let mut blank_lines = before
+        .split('\n')
+        .rev()
+        .skip(1)
+        .map(|line| line.trim_end_matches('\r'))
+        .take_while(|line| is_blank(line));
+    let end = if blank_lines.any(str::is_empty) {
+        "an empty line"
+    } else {
+        &format!("more than {MAX_WHITESPACE_LINES} lines with only spaces or tabs")
+    };
+    Some(format!(
+        "{end} ended the text above, so this must be the next subtitle"
+    ))
 }
 
 /// Returns whether the first line of `s` starts like a timestamp, and isn't just the

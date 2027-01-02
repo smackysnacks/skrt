@@ -22,6 +22,7 @@ const PIECES: &[&str] = &[
     "\n- a line\n - another line\n",
     "a line that's longer than sixty-four bytes, so that it doesn't fit into a single block\n",
     "                                                                            \n",
+    " \n\t\n \n \n  \n \r\n \n \n\t\n \n \n",
     "\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\n",
 ];
 
@@ -97,6 +98,7 @@ const SUBTITLES: &[&str] = &[
     "1\n0:00:00.5 --> 00:00:01,25\nWith unusual timestamps\n\n",
     "1\n00:00:00,000 --> 00:00:01,000\nWith an arrow -> in the text\n\n",
     "1\n00:00:00,000 --> 00:00:01,000\n \n \n \n \n \nWith blank lines\n \n \n \n\n \n",
+    "1\n00:00:00,000 --> 00:00:01,000\nWith lots\n \n \n \n \n \n \n \n \n \n \n \n \nof them\n \n \n",
 ];
 
 /// The library looks for the ends of subtitles in batches, so this needs inputs

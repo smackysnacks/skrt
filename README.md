@@ -157,7 +157,7 @@ to be another subtitle, and results in an error otherwise. Some programs take it
 
 Without an empty line between them, another subtitle is only recognized if its sequence number and timestamps are valid. Otherwise
 it's taken for text, since there's no way to tell the difference. Lines that contain only spaces or tabs are a part of the text too,
-except at its end.
+except at its end. If there are more than 12, that's most likely a mistake, so the 13th one ends the subtitle like an empty line does.
 
 If a subtitle's text contains an empty line, or anything else that would end it early, `serialize` removes all blank lines from it.
 If the text contains the sequence number and timestamps of another subtitle, `serialize` also adds a space before the number, so

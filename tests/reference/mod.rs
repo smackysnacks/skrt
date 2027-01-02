@@ -187,17 +187,19 @@ fn is_header(number: &str, timestamps: &str) -> bool {
 ///
 /// The first empty line ends the text. Another subtitle also does, but only if its
 /// sequence number and timestamps are valid. Lines that contain only whitespace are
-/// a part of the text, unless they're at the end of it.
+/// a part of the text, unless they're at the end of it. But the 13th one ends it.
 fn split_text(s: &str) -> (&str, &str) {
     // the end of the last line that isn't blank
     let mut end = 0;
     // the previous line, where it starts, and the end of the text before it
     let mut previous = ("", s, 0);
+    let mut blank_lines = 0;
 
     let mut remaining = s;
     while !remaining.is_empty() {
         let (line, rest) = split_line(remaining);
-        if line.is_empty() {
+        blank_lines += usize::from(is_blank(line));
+        if line.is_empty() || blank_lines > 12 {
             return (&s[..end], skip_blank_lines(rest));
         }
         if is_header(previous.0, line) {
