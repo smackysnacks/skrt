@@ -2,7 +2,7 @@
 
 mod reference;
 
-use skrt::{Srt, Timestamp};
+use skrt::{Coordinates, Srt, Timestamp};
 
 /// Pieces of input that are interesting next to each other.
 #[rustfmt::skip]
@@ -17,6 +17,10 @@ const PIECES: &[&str] = &[
     "\n\n5\n00:00:00,000 --> 00:00:01,000\nText of a more typical length,\nover two lines.\n\n",
     "\r\n\r\n6\r\n00:00:00,000 --> 00:00:01,000\r\nA line\r\nand another\r\n\r\n",
     "0:00:02.5 --> 00:00:03,25",
+    " X1:1 X2:22 Y1:333 Y2:4444", "\tX1:072  X2:448 \tY1:034 Y2:096 \n", " X1:0", " X2:4294967295", " Y1:",
+    "8\n00:00:02,000 --> 00:00:03,000  X1:072 X2:448 Y1:034 Y2:096\n",
+    "\n\n9\n00:00:02,000 --> 00:00:03,000 X1:1 X2:4294967296 Y1:3 Y2:4\n",
+    "\n\n10\n00:00:02,000 --> 00:00:03,000",
     "\n\n7\n 00:00", "\n\n8\n00:", "\r\r\n", "\n99999999999999999999\n",
     "\n3\n00:00:00,000 --> 00:00:01,000\n",
     "\n- a line\n - another line\n",
@@ -53,7 +57,7 @@ fn random_input(random: &mut impl FnMut(usize) -> usize) -> String {
             .char_indices()
             .nth(random(input.chars().count()))
             .unwrap();
-        let new = [" ", "\n", "\r", "0", "9", ":", ",", "-", ">", "x", ""][random(11)];
+        let new = [" ", "\n", "\r", "0", "9", ":", ",", "-", ">", "x", "X", ""][random(12)];
         input.replace_range(i..i + old.len_utf8(), new);
     }
     input
@@ -96,6 +100,8 @@ const SUBTITLES: &[&str] = &[
     "12345\n00:00:00,000 --> 00:00:01,000\nWith a large number\n\n",
     "678901\n00:00:00,000 --> 00:00:01,000\nWith an even larger one\n\n",
     "1\n0:00:00.5 --> 00:00:01,25\nWith unusual timestamps\n\n",
+    "1\n00:00:00,000 --> 00:00:01,000 X1:1 X2:22 Y1:333 Y2:4444\nWith coordinates\n\n",
+    "1\n00:00:00,000 --> 00:00:01,000  X1:072 X2:448 Y1:034 Y2:096\nWith coordinates and no blank line\n",
     "1\n00:00:00,000 --> 00:00:01,000\nWith an arrow -> in the text\n\n",
     "1\n00:00:00,000 --> 00:00:01,000\n \n \n \n \n \nWith blank lines\n \n \n \n\n \n",
     "1\n00:00:00,000 --> 00:00:01,000\nWith lots\n \n \n \n \n \n \n \n \n \n \n \n \nof them\n \n \n",
@@ -144,6 +150,14 @@ fn serializes_like_the_reference() {
         let first = [0, 1, 8, 98, 999_998, 9_999_999, usize::MAX - 1, usize::MAX][random(8)];
         for (i, subtitle) in srt.iter_mut().enumerate() {
             subtitle.set_seq(first.wrapping_add(i));
+            let mut coordinate = || [0, 7, 480, 1_920, u32::MAX][random(5)];
+            let coordinates = Coordinates {
+                x1: coordinate(),
+                x2: coordinate(),
+                y1: coordinate(),
+                y2: coordinate(),
+            };
+            subtitle.set_coordinates((random(3) == 0).then_some(coordinates));
         }
         assert_eq!(reference::serialize(&srt), srt.serialize(), "{srt:?}");
     }

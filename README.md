@@ -12,6 +12,7 @@ A fast, zero-copy parser and serializer for SubRip Text (SRT) subtitle files in 
 - Zero-copy parsing - Subtitle text borrows directly from the input string when possible
 - Flexible input handling - Supports LF and CRLF line endings, optional UTF-8 BOM, trailing whitespace, extra blank lines, and missing final newlines
 - Shift timestamps forward or backward with millisecond precision
+- Read and write text coordinates
 - Create subtitle files programmatically
 - Detailed error reporting, with the line, column and reason
 
@@ -151,13 +152,16 @@ This crate handles common real-world variations:
 - Missing blank lines between subtitles
 - Timestamps with a single digit for hours, a period instead of a comma, or fewer than three digits for milliseconds. Like in FFmpeg
   and VLC, `00:00:01,5` is 1.005 seconds rather than one and a half.
+- Text coordinates after timestamps, such as `X1:100 X2:600 Y1:400 Y2:440`. They're an unofficial extension, and available through
+  `Subtitle::coordinates`. All four are required, in this order.
 
 There's no official specification of SRT, but descriptions of it agree that an empty line ends a subtitle. So anything after one has
 to be another subtitle, and results in an error otherwise. Some programs take it for more text instead, which hides mistakes.
 
-Without an empty line between them, another subtitle is only recognized if its sequence number and timestamps are valid. Otherwise
-it's taken for text, since there's no way to tell the difference. Lines that contain only spaces or tabs are a part of the text too,
-except at its end. If there are more than 12, that's most likely a mistake, so the 13th one ends the subtitle like an empty line does.
+Without an empty line between them, another subtitle is only recognized if its sequence number, timestamps and any coordinates are
+valid. Otherwise it's taken for text, since there's no way to tell the difference. Lines that contain only spaces or tabs are a part of
+the text too, except at its end. If there are more than 12, that's most likely a mistake, so the 13th one ends the subtitle like an
+empty line does.
 
 If a subtitle's text contains an empty line, or anything else that would end it early, `serialize` removes all blank lines from it.
 If the text contains the sequence number and timestamps of another subtitle, `serialize` also adds a space before the number, so

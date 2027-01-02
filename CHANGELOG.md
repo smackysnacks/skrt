@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Srt::try_parse` accepts timestamps with a single digit for hours, a period
   instead of a comma, or fewer than three digits for milliseconds. Like in FFmpeg
   and VLC, `00:00:01,5` is 1.005 seconds rather than one and a half.
+- `Srt::try_parse` accepts text coordinates after timestamps, such as
+  `X1:100 X2:600 Y1:400 Y2:440`. They're available through `Subtitle::coordinates` and
+  `Subtitle::set_coordinates` as the new type `Coordinates`, and `Srt::serialize`
+  writes them.
+- `SrtError::InvalidCoordinates`, which reports malformed coordinates.
 - `Srt::try_parse` accepts repeated carriage returns at the end of sequence
   numbers and timestamps. It also removes them from the end of text, where it
   previously kept the extra ones.
@@ -25,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Raised the minimum supported Rust version (MSRV) from 1.85.1 to 1.89.0.
+- Marked `SrtError` as `#[non_exhaustive]`, so a `match` on it now needs a `_` arm.
+  This allows adding errors without another breaking change.
 - Marked the `Subtitle` getters, `Timestamp::to_millis`, `Srt::new`,
   `Srt::subtitles`, and `Srt::serialize` as `#[must_use]`, so discarding their
   results now produces a warning.

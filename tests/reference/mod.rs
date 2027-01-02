@@ -3,11 +3,11 @@
 //! The library is optimized for speed, which makes mistakes harder to spot. Both
 //! the tests and the fuzz targets check that it behaves exactly like this does.
 
-use skrt::{Srt, SrtError, Timestamp};
+use skrt::{Coordinates, Srt, SrtError, Timestamp};
 use std::fmt::Write;
 
-/// A sequence number, start, end and text.
-pub type Subtitle<'a> = (usize, Timestamp, Timestamp, &'a str);
+/// A sequence number, start, end, coordinates and text.
+pub type Subtitle<'a> = (usize, Timestamp, Timestamp, Option<Coordinates>, &'a str);
 type Result<T> = std::result::Result<T, SrtError>;
 
 pub fn parse(mut srt: &str) -> Result<Vec<Subtitle<'_>>> {
@@ -46,6 +46,10 @@ pub fn parse(mut srt: &str) -> Result<Vec<Subtitle<'_>>> {
         // time end
         let (end_time, len) = parse_time(srt, pos(srt))?;
         srt = &srt[len..];
+
+        // coordinates
+        let (coordinates, len) = parse_coordinates(srt, pos(srt))?;
+        srt = &srt[len..];
         let discard = newline_discard(srt, pos(srt))?;
         srt = &srt[discard..];
 
@@ -53,7 +57,7 @@ pub fn parse(mut srt: &str) -> Result<Vec<Subtitle<'_>>> {
         let (text, rest) = split_text(srt);
         srt = rest;
 
-        subtitles.push((seq, start_time, end_time, text));
+        subtitles.push((seq, start_time, end_time, coordinates, text));
     }
 
     Ok(subtitles)
@@ -62,8 +66,11 @@ pub fn parse(mut srt: &str) -> Result<Vec<Subtitle<'_>>> {
 /// Converts what the library returned into what [`parse`] returns.
 pub fn fields<'a>(parsed: &'a Result<Srt<'_>>) -> Result<Vec<Subtitle<'a>>> {
     let srt = parsed.as_ref().map_err(Clone::clone)?;
-    let fields = srt.iter().map(|s| (s.seq(), s.start(), s.end(), s.text()));
-    Ok(fields.collect())
+    let fields = |s: &'a skrt::Subtitle<'_>| {
+        let (start, end) = (s.start(), s.end());
+        (s.seq(), start, end, s.coordinates(), s.text())
+    };
+    Ok(srt.iter().map(fields).collect())
 }
 
 pub fn serialize(srt: &Srt<'_>) -> String {
@@ -71,7 +78,11 @@ pub fn serialize(srt: &Srt<'_>) -> String {
 
     for subtitle in srt {
         let _ = writeln!(&mut s, "{}", subtitle.seq());
-        let _ = writeln!(&mut s, "{} --> {}", subtitle.start(), subtitle.end());
+        let _ = write!(&mut s, "{} --> {}", subtitle.start(), subtitle.end());
+        if let Some(Coordinates { x1, x2, y1, y2 }) = subtitle.coordinates() {
+            let _ = write!(&mut s, " X1:{x1} X2:{x2} Y1:{y1} Y2:{y2}");
+        }
+        s.push('\n');
         push_text(&mut s, subtitle.text());
         s.push_str("\n\n");
     }
@@ -116,6 +127,60 @@ fn parse_valid_time(s: &str) -> Option<(Timestamp, usize)> {
 
     let time = Timestamp::from_millis(((hours * 60 + minutes) * 60 + seconds) * 1000 + millis);
     Some((time.unwrap(), s.len() - rest.len() + digits))
+}
+
+/// Parses the coordinates that follow the timestamps, returning them and their length.
+fn parse_coordinates(s: &str, position: usize) -> Result<(Option<Coordinates>, usize)> {
+    if let Some((coordinates, len)) = parse_valid_coordinates(s) {
+        return Ok((Some(coordinates), len));
+    }
+    let start = s.trim_start_matches([' ', '\t']);
+    if start.is_empty() || start.len() == s.len() {
+        return Ok((None, 0));
+    }
+
+    // the input ended too early if there's any way to complete them
+    let complete = "X1:0 X2:0 Y1:0 Y2:0";
+    let is_valid_with = |rest| parse_valid_coordinates(&format!("{s}{rest}")).is_some();
+    if !s.contains('\n') && (1..complete.len()).any(|i| is_valid_with(&complete[i..])) {
+        Err(SrtError::UnexpectedEof)
+    } else if start.starts_with("X1:") {
+        Err(SrtError::InvalidCoordinates {
+            position: position + s.len() - start.len(),
+        })
+    } else {
+        Ok((None, 0))
+    }
+}
+
+fn parse_valid_coordinates(s: &str) -> Option<(Coordinates, usize)> {
+    let line = s.split('\n').next()?;
+    // the first field is what precedes the first space, and has to be empty
+    let mut fields = line.split([' ', '\t']);
+    if fields.next() != Some("") {
+        return None;
+    }
+    let mut fields = fields.filter(|field| !field.is_empty());
+    let mut number = |name| fields.next()?.strip_prefix(name);
+    let x1 = number("X1:")?;
+    let x2 = number("X2:")?;
+    let y1 = number("Y1:")?;
+    // anything after the last digit isn't a part of the coordinates
+    let y2 = number("Y2:")?;
+    let rest = y2.trim_start_matches(|c: char| c.is_ascii_digit());
+    let y2_end = y2.as_ptr().addr() - s.as_ptr().addr() + y2.len() - rest.len();
+
+    let parse = |s: &str| {
+        let is_number = s.bytes().all(|b| b.is_ascii_digit());
+        is_number.then(|| s.parse().ok()).flatten()
+    };
+    let coordinates = Coordinates {
+        x1: parse(x1)?,
+        x2: parse(x2)?,
+        y1: parse(y1)?,
+        y2: parse(&y2[..y2.len() - rest.len()])?,
+    };
+    Some((coordinates, y2_end))
 }
 
 /// Returns how much to skip to get to the next line, if the rest of this one is blank.
@@ -177,6 +242,8 @@ fn is_header(number: &str, timestamps: &str) -> bool {
         let (_, len) = parse_valid_time(timestamps)?;
         let rest = timestamps[len..].strip_prefix(" --> ")?;
         let (_, len) = parse_valid_time(rest)?;
+        let rest = &rest[len..];
+        let len = parse_valid_coordinates(rest).map_or(0, |(_, len)| len);
         Some(is_blank(&rest[len..]))
     };
     is_valid_number && valid_timestamps() == Some(true)

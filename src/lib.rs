@@ -45,6 +45,7 @@
 //! - Extra blank lines around subtitles, and separators containing whitespace
 //! - Files that don't end with a blank line
 //! - Missing blank lines between subtitles
+//! - Text coordinates after timestamps
 //!
 //! There's no official specification of SRT, but an empty line always ends a
 //! subtitle. So anything after one that isn't another subtitle is an error, even
@@ -58,6 +59,11 @@
 //!   5 milliseconds rather than half a second, like in FFmpeg and VLC. A period
 //!   may precede them instead of a comma.
 //!
+//! [`Coordinates`] may follow on the same line, in the form
+//! `X1:100 X2:600 Y1:400 Y2:440`. They're an unofficial extension that most
+//! subtitles don't have. All four are required, in this order, with spaces or tabs
+//! before each of them.
+//!
 //! # Untrusted Input
 //!
 //! Parsing never panics, and takes time and memory proportional to the size of
@@ -65,7 +71,8 @@
 //! - There's no limit on the size of the input, and parsing it can take
 //!   several times as much memory. Limit the size before reading a file.
 //! - Timestamps aren't checked against each other. A subtitle may end before it
-//!   starts, so use checked or saturating arithmetic to calculate durations.
+//!   starts, so use checked or saturating arithmetic to calculate durations. The
+//!   same goes for coordinates.
 //! - Text is returned as is, including any HTML tags and control characters.
 //!   Escape it before displaying it in a web page or terminal.
 //!
@@ -121,6 +128,8 @@ macro_rules! return_with_ops {
 /// [`describe`](SrtError::describe) turns it into a message with the line and the
 /// reason.
 ///
+/// More kinds of errors may be added in any version, so a `match` needs a `_` arm.
+///
 /// # Example
 ///
 /// ```
@@ -137,6 +146,7 @@ macro_rules! return_with_ops {
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SrtError {
     /// Input ended unexpectedly.
     ///
@@ -180,6 +190,16 @@ pub enum SrtError {
     /// Returned by [`Timestamp::shift_millis`] when the shift amount would
     /// make the timestamp negative.
     NegativeTimestamp,
+
+    /// Coordinates after the timestamps are invalid.
+    ///
+    /// They're optional, but if there's an `X1:` after the timestamps and a space or
+    /// tab, all four [`Coordinates`] must follow. This error is returned if any of
+    /// them are missing, out of order, malformed, or don't fit into a `u32`.
+    InvalidCoordinates {
+        /// Byte offset where the invalid coordinates begin.
+        position: usize,
+    },
 
     /// Expected ` --> ` separator between timestamps.
     ///
@@ -243,6 +263,7 @@ impl SrtError {
             SrtError::TimestampOutOfRange => "timestamp exceeds maximum range (99:59:59,999)",
             SrtError::TimestampOverflow => "timestamp overflows `i64`",
             SrtError::NegativeTimestamp => "operation would result in negative timestamp",
+            SrtError::InvalidCoordinates { .. } => "invalid coordinates",
             SrtError::ExpectedTimeSeparator { .. } => "expected ' --> '",
             SrtError::ExpectedNewline { .. } => "expected newline",
         }
@@ -252,6 +273,7 @@ impl SrtError {
         match *self {
             SrtError::InvalidSequenceNumber { position }
             | SrtError::InvalidTimestamp { position }
+            | SrtError::InvalidCoordinates { position }
             | SrtError::ExpectedTimeSeparator { position }
             | SrtError::ExpectedNewline { position } => Some(position),
             SrtError::UnexpectedEof
@@ -319,7 +341,7 @@ pub struct Srt<'a> {
 ///
 /// Each subtitle has a sequence number, start and end timestamps, and text content. The text may
 /// contain multiple lines and can include basic HTML-like formatting tags (e.g., `<i>`, `<b>`)
-/// which are preserved as-is.
+/// which are preserved as-is. Some subtitles also have [`Coordinates`].
 ///
 /// Subtitles are typically accessed through [`Srt::subtitles`] or [`Srt::iter`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -327,6 +349,7 @@ pub struct Subtitle<'a> {
     seq: usize,
     start: Timestamp,
     end: Timestamp,
+    coordinates: Option<Coordinates>,
     text: Cow<'a, str>,
 }
 
@@ -350,6 +373,12 @@ impl<'a> Subtitle<'a> {
     #[must_use]
     pub fn end(&self) -> Timestamp {
         self.end
+    }
+
+    /// Returns where the text is displayed, if this subtitle specifies that.
+    #[must_use]
+    pub fn coordinates(&self) -> Option<Coordinates> {
+        self.coordinates
     }
 
     /// Returns the text content of this subtitle.
@@ -376,9 +405,74 @@ impl<'a> Subtitle<'a> {
         self.end = end;
     }
 
+    /// Sets where the text is displayed, or removes that with `None`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use skrt::Srt;
+    ///
+    /// let data = "1\n00:00:00,000 --> 00:00:01,000 X1:100 X2:600 Y1:400 Y2:440\nHello\n\n";
+    /// let mut srt = Srt::try_parse(data).unwrap();
+    ///
+    /// for sub in srt.iter_mut() {
+    ///     sub.set_coordinates(None);
+    /// }
+    ///
+    /// assert_eq!("1\n00:00:00,000 --> 00:00:01,000\nHello\n\n", srt.serialize());
+    /// ```
+    pub fn set_coordinates(&mut self, coordinates: Option<Coordinates>) {
+        self.coordinates = coordinates;
+    }
+
     /// Sets the subtitle text.
     pub fn set_text(&mut self, text: Cow<'a, str>) {
         self.text = text;
+    }
+}
+
+/// The area of the video that a subtitle's text is displayed in, in pixels.
+///
+/// This is an unofficial extension of the format, which follows the timestamps on
+/// the same line. Many programs ignore it.
+///
+/// The top left corner of the video is at 0, 0. There's no way to tell which
+/// resolution the coordinates are for, and they aren't checked against each other,
+/// so `x2` may be less than `x1`.
+///
+/// # Display Format
+///
+/// When formatted with `Display`, coordinates use the same format as in SRT files,
+/// such as `X1:100 X2:600 Y1:400 Y2:440`.
+///
+/// # Example
+///
+/// ```
+/// use skrt::{Coordinates, Srt};
+///
+/// let data = "1\n00:00:00,000 --> 00:00:01,000 X1:100 X2:600 Y1:400 Y2:440\nHello\n\n";
+/// let srt = Srt::try_parse(data).unwrap();
+///
+/// let coordinates = srt.subtitles()[0].coordinates().unwrap();
+/// assert_eq!(Coordinates { x1: 100, x2: 600, y1: 400, y2: 440 }, coordinates);
+/// assert_eq!("X1:100 X2:600 Y1:400 Y2:440", coordinates.to_string());
+/// ```
+#[derive(Debug, Default, PartialEq, Eq, Clone, Copy, Hash)]
+pub struct Coordinates {
+    /// The left edge.
+    pub x1: u32,
+    /// The right edge.
+    pub x2: u32,
+    /// The top edge.
+    pub y1: u32,
+    /// The bottom edge.
+    pub y2: u32,
+}
+
+impl Display for Coordinates {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Coordinates { x1, x2, y1, y2 } = self;
+        write!(f, "X1:{x1} X2:{x2} Y1:{y1} Y2:{y2}")
     }
 }
 
@@ -618,7 +712,7 @@ impl<'a> Srt<'a> {
     ///
     /// The sequence number is automatically assigned based on the current
     /// number of subtitles (i.e., the new subtitle gets the next number
-    /// in sequence).
+    /// in sequence). It doesn't have any [`Coordinates`].
     ///
     /// # Example
     ///
@@ -646,6 +740,7 @@ impl<'a> Srt<'a> {
             seq: self.subtitles.len() + 1,
             start,
             end,
+            coordinates: None,
             text,
         };
 
@@ -668,17 +763,18 @@ impl<'a> Srt<'a> {
     /// - Missing final blank line
     /// - Timestamps with a single digit for hours, a period instead of a comma,
     ///   or fewer than three digits for milliseconds
+    /// - [`Coordinates`] after timestamps, such as `X1:100 X2:600 Y1:400 Y2:440`
     ///
     /// An empty line always ends a subtitle. Anything after it has to be another
     /// subtitle, so that mistakes result in an error instead of being taken for
     /// text.
     ///
     /// Without an empty line between them, another subtitle also ends the previous
-    /// one, but only if its sequence number and timestamps are valid. Otherwise
-    /// it's taken for text, since there's no way to tell the difference. Lines that
-    /// contain only spaces or tabs are a part of the text too, except at its end. If
-    /// there are more than 12, that's most likely a mistake, so the 13th one ends the
-    /// subtitle like an empty line does.
+    /// one, but only if its sequence number, timestamps and any coordinates are valid.
+    /// Otherwise it's taken for text, since there's no way to tell the difference.
+    /// Lines that contain only spaces or tabs are a part of the text too, except at
+    /// its end. If there are more than 12, that's most likely a mistake, so the 13th
+    /// one ends the subtitle like an empty line does.
     ///
     /// # Errors
     ///
@@ -732,6 +828,9 @@ impl<'a> Srt<'a> {
     }
 
     /// Serializes the subtitles to an SRT-formatted string.
+    ///
+    /// Timestamps are always written in the standard format, and [`Coordinates`] with
+    /// a single space before each of them and no leading zeros.
     ///
     /// The output uses LF line endings, except that the ones within a subtitle's
     /// text are usually kept as they are. Each subtitle block is separated by a
@@ -939,6 +1038,86 @@ mod tests {
     }
 
     #[test]
+    fn parse_coordinates() {
+        let coordinates = |x1, x2, y1, y2| Some(Coordinates { x1, x2, y1, y2 });
+        for (after_timestamps, expected) in [
+            ("", None),
+            (" \t", None),
+            (" X1:1 X2:2 Y1:3 Y2:4", coordinates(1, 2, 3, 4)),
+            // SubRip itself writes them like this
+            (
+                "  X1:072 X2:448 Y1:034 Y2:096",
+                coordinates(72, 448, 34, 96),
+            ),
+            ("\tX1:1 \t X2:2\tY1:3  Y2:4 \t", coordinates(1, 2, 3, 4)),
+            // they aren't checked against each other
+            (" X1:9 X2:0 Y1:8 Y2:0", coordinates(9, 0, 8, 0)),
+            (
+                " X1:4294967295 X2:0000000000000000000001 Y1:0 Y2:4294967295",
+                coordinates(u32::MAX, 1, 0, u32::MAX),
+            ),
+        ] {
+            for eol in ["\n", "\r\n", "\r\r\n"] {
+                let header = format!("1{eol}00:00:00,000 --> 00:00:01,000{after_timestamps}");
+                let second = format!("2{eol}00:00:02,000 --> 00:00:03,000{eol}B{eol}");
+                for (data, text) in [
+                    (header.clone(), ""),
+                    (format!("{header}{eol}{eol}{second}"), ""),
+                    (format!("{header}{eol}A{eol}{eol}{second}"), "A"),
+                ] {
+                    let srt = Srt::try_parse(&data).unwrap();
+                    assert_eq!(expected, srt.subtitles[0].coordinates, "{data:?}");
+                    assert_eq!(text, srt.subtitles[0].text, "{data:?}");
+                    assert!(srt.iter().skip(1).all(|s| s.coordinates.is_none()));
+                    assert_eq!(srt, Srt::try_parse(&srt.serialize()).unwrap());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parse_error_invalid_coordinates() {
+        for coordinates in [
+            "X1:",
+            "X1:1",
+            "X1:1 X2:2 Y1:3",
+            "X1:1 X2:2 Y1:3 Y2:",
+            "X1:1 X2:2 Y1:3 Y2:x",
+            "X1:1 X2: Y1:3 Y2:4",
+            "X1:1 Y1:3 X2:2 Y2:4",
+            "X1:1 x2:2 y1:3 y2:4",
+            "X1:1X2:2Y1:3Y2:4",
+            "X1:1, X2:2, Y1:3, Y2:4",
+            "X1: 1 X2: 2 Y1: 3 Y2: 4",
+            "X1:-1 X2:2 Y1:3 Y2:4",
+            "X1:+1 X2:2 Y1:3 Y2:4",
+            "X1:1 X2:2 Y1:3 Y2:4294967296",
+            "X1:1 X2:2\n Y1:3 Y2:4",
+            "X1:1\r X2:2 Y1:3 Y2:4",
+        ] {
+            let data = format!("1\n00:00:00,000 --> 00:00:01,000 \t{coordinates}\nA\n\n");
+            let expected = Err(SrtError::InvalidCoordinates { position: 33 });
+            assert_eq!(expected, Srt::try_parse(&data), "{data:?}");
+        }
+
+        // these aren't taken for coordinates, or are followed by something else
+        for (after_timestamps, position) in [
+            ("X1:1 X2:2 Y1:3 Y2:4", 31),
+            (" x1:1 x2:2 y1:3 y2:4", 32),
+            (" X", 32),
+            (" X1", 32),
+            (" X1 1", 32),
+            (" X2:2 Y1:3 Y2:4", 32),
+            (" X1:1 X2:2 Y1:3 Y2:4.5", 51),
+            (" X1:1 X2:2 Y1:3 Y2:4 A", 52),
+        ] {
+            let data = format!("1\n00:00:00,000 --> 00:00:01,000{after_timestamps}\nA\n\n");
+            let expected = Err(SrtError::ExpectedNewline { position });
+            assert_eq!(expected, Srt::try_parse(&data), "{data:?}");
+        }
+    }
+
+    #[test]
     fn parse_error_too_many_digits_after_comma() {
         let data = "1\n00:00:00,0000 --> 00:00:01,000\nHello\n\n";
         assert_eq!(
@@ -990,6 +1169,16 @@ mod tests {
             assert_eq!(Err(SrtError::UnexpectedEof), Srt::try_parse(&data));
         }
 
+        let complete = " \tX1:12 X2:3  Y1:4 Y2:5";
+        for len in 0..complete.len() {
+            let data = format!("1\n00:00:00,000 --> 00:00:01,000{}", &complete[..len]);
+            if complete[..len].trim().is_empty() {
+                assert!(Srt::try_parse(&data).is_ok());
+            } else {
+                assert_eq!(Err(SrtError::UnexpectedEof), Srt::try_parse(&data));
+            }
+        }
+
         // nothing that could follow these would make them valid
         for data in ["99999999999999999999", "1a", "a"] {
             let expected = Err(SrtError::InvalidSequenceNumber { position: 0 });
@@ -998,6 +1187,18 @@ mod tests {
         for end in ["0:00:60,0\nA", "0:60", "00:00\n", "00:00:00;", "x"] {
             let data = format!("1\n00:00:00,000 --> {end}");
             let expected = Err(SrtError::InvalidTimestamp { position: 19 });
+            assert_eq!(expected, Srt::try_parse(&data), "{data:?}");
+        }
+        for coordinates in [
+            "X1:x",
+            "X1:1\r",
+            "X1:1 Y",
+            "X1:1X",
+            "X1:4294967296",
+            "X1:1 \n",
+        ] {
+            let data = format!("1\n00:00:00,000 --> 00:00:01,000 {coordinates}");
+            let expected = Err(SrtError::InvalidCoordinates { position: 32 });
             assert_eq!(expected, Srt::try_parse(&data), "{data:?}");
         }
         for separator in ["\nA", " ->", "-->"] {
@@ -1322,7 +1523,7 @@ mod tests {
         for eol in ["\n", "\r\n"] {
             let data = "1\n00:00:00,000 --> 00:00:01,000\n\
                         2 \n0:00:02.5 --> 00:00:03,000 \nA\n42\n\
-                        3\n00:00:04,000 --> 00:00:05,000\nB\n\n\
+                        3\n00:00:04,000 --> 00:00:05,000  X1:1 X2:2 Y1:3 Y2:4\nB\n\n\
                         4\n00:00:06,000 --> 00:00:07,000\nC\n\n"
                 .replace('\n', eol);
             let second = format!("A{eol}42");
@@ -1337,6 +1538,8 @@ mod tests {
         for text in [
             "A\n2\n00:00:02,000 -> 00:00:03,000",
             "A\n2\n00:00:02,000 --> 00:00:03,000 B",
+            "A\n2\n00:00:02,000 --> 00:00:03,000 X1:1",
+            "A\n2\n00:00:02,000 --> 00:00:03,000 X1:1 X2:2 Y1:3 Y2:4 B",
             "A\n2nd\n00:00:02,000 --> 00:00:03,000",
             "A\n 2\n00:00:02,000 --> 00:00:03,000",
             "A\n99999999999999999999\n00:00:02,000 --> 00:00:03,000",
@@ -1392,6 +1595,12 @@ mod tests {
                     "99999999999999999999\n00:00:02,000 --> 00:00:03,000\nB",
                     SrtError::InvalidSequenceNumber { position },
                 ),
+                (
+                    "2\n00:00:02,000 --> 00:00:03,000 X1:1\nB",
+                    SrtError::InvalidCoordinates {
+                        position: position + 32,
+                    },
+                ),
                 // these are cut off
                 ("2\n00:00:02,000 --> 00:", SrtError::UnexpectedEof),
                 ("2\n00:00:02,000", SrtError::UnexpectedEof),
@@ -1439,6 +1648,9 @@ mod tests {
             let expected: Vec<_> = expected.lines().filter(|l| !l.trim().is_empty()).collect();
             assert_eq!(expected.join("\n"), reparse_text(&text), "{text:?}");
         }
+
+        let text = format!("A\n{header} X1:1 X2:2 Y1:3 Y2:4\nB");
+        assert_eq!(text.replacen('2', " 2", 1), reparse_text(&text));
 
         // line endings at the end of text are removed, so they don't make a difference
         for eol in ["\r", "\r\r\n", "\n"] {
@@ -1489,6 +1701,36 @@ mod tests {
              2\n00:00:02,000 --> 00:00:03,000\nC\n\n",
             srt.serialize()
         );
+    }
+
+    #[test]
+    fn serialize_coordinates() {
+        let mut srt = Srt::new();
+        for text in ["A", "", "B\n\nC", "D"] {
+            srt.add_subtitle(Timestamp::default(), Timestamp::default(), text.into());
+        }
+        let coordinates = Coordinates {
+            x1: 0,
+            x2: u32::MAX,
+            y1: 34,
+            y2: 96,
+        };
+        for subtitle in srt.iter_mut().take(3) {
+            assert_eq!(None, subtitle.coordinates());
+            subtitle.set_coordinates(Some(coordinates));
+        }
+
+        let serialized = srt.serialize();
+        assert_eq!(
+            "1\n00:00:00,000 --> 00:00:00,000 X1:0 X2:4294967295 Y1:34 Y2:96\nA\n\n\
+             2\n00:00:00,000 --> 00:00:00,000 X1:0 X2:4294967295 Y1:34 Y2:96\n\n\n\
+             3\n00:00:00,000 --> 00:00:00,000 X1:0 X2:4294967295 Y1:34 Y2:96\nB\nC\n\n\
+             4\n00:00:00,000 --> 00:00:00,000\nD\n\n",
+            serialized
+        );
+        let reparsed = Srt::try_parse(&serialized).unwrap();
+        assert_eq!(Some(coordinates), reparsed.subtitles[0].coordinates);
+        assert_eq!(None, reparsed.subtitles[3].coordinates);
     }
 
     #[test]

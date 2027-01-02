@@ -1,7 +1,9 @@
 //! Serializing.
 
+use std::fmt::Write;
+
 use crate::{
-    Subtitle,
+    Coordinates, Subtitle,
     ops::Ops,
     parse::{find_text, is_blank, is_header, skip_blank_lines, trim_cr},
     portable::is_possible_end,
@@ -17,6 +19,9 @@ pub(crate) fn serialize<O: Ops>(ops: O, subtitles: &[Subtitle<'_>]) -> String {
         let times = header.bytes.0[SEQ_END + 1..].first_chunk_mut().unwrap();
         ops.write_times(times, subtitle.start, subtitle.end);
         header.push_to(&mut out);
+        if let Some(coordinates) = subtitle.coordinates {
+            push_coordinates(&mut out, coordinates);
+        }
 
         if is_common(ops, subtitle.text.as_bytes()) {
             push_common(&mut out, &subtitle.text);
@@ -40,9 +45,10 @@ pub(crate) fn serialize<O: Ops>(ops: O, subtitles: &[Subtitle<'_>]) -> String {
 /// isn't a reason to fail if there's not enough memory for it.
 #[inline(never)]
 fn with_estimated_capacity(subtitles: &[Subtitle<'_>]) -> String {
-    let capacity = subtitles
-        .iter()
-        .fold(0_usize, |n, s| n.saturating_add(s.text.len() + 40));
+    let capacity = subtitles.iter().fold(0_usize, |n, s| {
+        let coordinates = if s.coordinates.is_some() { 32 } else { 0 };
+        n.saturating_add(s.text.len() + 40 + coordinates)
+    });
     let mut out = String::new();
     let _ = out.try_reserve(capacity);
     out
@@ -132,6 +138,15 @@ impl Header {
             out.push_str(&header[start..HEADER_END]);
         }
     }
+}
+
+/// Adds coordinates to the line of timestamps that `out` ends with.
+#[inline(never)]
+fn push_coordinates(out: &mut String, coordinates: Coordinates) {
+    let line_ending = out.pop();
+    debug_assert_eq!(Some('\n'), line_ending);
+    // this can't fail, since `String` never returns an error
+    let _ = writeln!(out, " {coordinates}");
 }
 
 /// Appends text, without calling a function for the most common lengths.
