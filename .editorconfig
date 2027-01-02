@@ -14,7 +14,7 @@ indent_size = 4
 max_line_length = 140
 
 # these are inconsistent on purpose
-[tests/samples/**]
+[tests/{samples,invalid,merged}/**]
 charset = unset
 trim_trailing_whitespace = unset
 end_of_line = unset
