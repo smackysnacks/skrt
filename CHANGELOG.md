@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Raised the minimum supported Rust version (MSRV) from 1.85.1 to 1.89.0.
+- Marked `SrtError` as `#[non_exhaustive]`, so a `match` on it now needs a `_` arm.
+  This allows adding errors without another breaking change.
 - Marked the `Subtitle` getters, `Timestamp::to_millis`, `Srt::new`,
   `Srt::subtitles`, and `Srt::serialize` as `#[must_use]`, so discarding their
   results now produces a warning.

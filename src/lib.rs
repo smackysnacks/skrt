@@ -128,6 +128,8 @@ macro_rules! return_with_ops {
 /// [`describe`](SrtError::describe) turns it into a message with the line and the
 /// reason.
 ///
+/// More kinds of errors may be added in any version, so a `match` needs a `_` arm.
+///
 /// # Example
 ///
 /// ```
@@ -144,6 +146,7 @@ macro_rules! return_with_ops {
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SrtError {
     /// Input ended unexpectedly.
     ///
