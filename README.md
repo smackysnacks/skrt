@@ -21,7 +21,7 @@ Add skrt to your Cargo.toml:
 
 ```toml
 [dependencies]
-skrt = "0.1"
+skrt = "0.2"
 ```
 
 skrt has no dependencies by default. When handling lots of files, enable the `simd` feature to parse and serialize them even faster.
@@ -29,7 +29,7 @@ It uses the best SIMD instructions that the CPU supports, through [fearless_simd
 
 ```toml
 [dependencies]
-skrt = { version = "0.1", features = ["simd"] }
+skrt = { version = "0.2", features = ["simd"] }
 ```
 
 ## Usage
