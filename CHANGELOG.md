@@ -18,7 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of a comma, or fewer than three digits for milliseconds. Like in FFmpeg
   and VLC, `00:00:01,5` is 1.005 seconds rather than one and a half.
 - `Srt::try_parse` accepts repeated carriage returns at the end of sequence
-  numbers and timestamps, like it already did at the end of text.
+  numbers and timestamps. It also removes them from the end of text, where it
+  previously kept the extra ones.
 - crates.io `categories` and `keywords` in the package metadata.
 
 ### Changed
@@ -34,8 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   anywhere else. Previously `Srt::try_parse` made it a part of the text.
 - More than 12 lines that contain only spaces or tabs also end a subtitle, since
   that many are most likely a mistake. Previously there was no limit.
-- `Srt::try_parse` only reports `UnexpectedEof` if the input ends within something
-  that's valid so far. Otherwise it reports what's invalid, and where.
+- `Srt::try_parse` removes lines that contain only spaces or tabs from the end of a
+  subtitle's text. Previously it kept them.
+- `Srt::try_parse` reports `UnexpectedEof` if the input ends within something that's
+  valid so far, now including the first sequence number. Otherwise it reports what's
+  invalid, and where.
 - `Srt::serialize` adds a space before a line of a subtitle's text if it would
   otherwise start another subtitle, now that those don't need a blank line.
 - Parsing and serializing typical files takes about a quarter as much time.
@@ -55,9 +59,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   spaces or tabs or has a different line ending than the line before it.
 - `Srt::try_parse` recognizes a subtitle without a blank line before it, which
   was previously merged into the text of the previous one.
-- `Srt::serialize` removes blank lines from a subtitle's text if any of them would
-  end it early, which previously produced files that `Srt::try_parse` rejected. It
-  always removes the ones at the end.
+- `Srt::serialize` removes all blank lines from a subtitle's text and changes its
+  line endings to LF if anything in it would end the subtitle early, such as an
+  empty line. Previously `Srt::try_parse` rejected the resulting files, or read them
+  differently. It always removes blank lines at the end of text.
 
 ## [0.1.1] - 2026-01-20
 
