@@ -129,8 +129,8 @@ This crate handles common real-world variations:
 - Subtitles without any text
 - Files that don't end with a trailing blank line
 - Blank lines within a subtitle's text, and missing ones between subtitles
-- Timestamps with a single digit for hours, a period instead of a comma, or fewer than three digits after it. Those are a decimal
-  fraction, so `00:00:01,5` is one and a half seconds.
+- Timestamps with a single digit for hours, a period instead of a comma, or fewer than three digits for milliseconds. Like in FFmpeg
+  and VLC, `00:00:01,5` is 1.005 seconds rather than one and a half.
 
 Blank lines end a subtitle only if another subtitle or the end of the file follows. Otherwise they're kept as part of the text,
 except that the ones between the timestamps and the text are skipped if any of them are empty.

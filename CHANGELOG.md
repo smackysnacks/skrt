@@ -13,8 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   using the best SIMD instructions that the CPU supports. It's disabled by
   default, so there are still no dependencies unless it's enabled.
 - `Srt::try_parse` accepts timestamps with a single digit for hours, a period
-  instead of a comma, or fewer than three digits after it. Those are a decimal
-  fraction, so `00:00:01,5` is one and a half seconds.
+  instead of a comma, or fewer than three digits for milliseconds. Like in FFmpeg
+  and VLC, `00:00:01,5` is 1.005 seconds rather than one and a half.
 - `Srt::try_parse` accepts repeated carriage returns at the end of sequence
   numbers and timestamps, like it already did at the end of text.
 - crates.io `categories` and `keywords` in the package metadata.

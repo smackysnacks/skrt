@@ -50,9 +50,9 @@
 //! - `HH` = hours (00-99), optionally with a single digit
 //! - `MM` = minutes (00-59)
 //! - `SS` = seconds (00-59)
-//! - `mmm` = milliseconds (000-999), optionally with fewer digits. They're a
-//!   decimal fraction, so `,5` is half a second. A period may precede them
-//!   instead of a comma.
+//! - `mmm` = milliseconds (000-999), optionally without leading zeros. So `,5` is
+//!   5 milliseconds rather than half a second, like in FFmpeg and VLC. A period
+//!   may precede them instead of a comma.
 //!
 //! # Untrusted Input
 //!
@@ -616,7 +616,7 @@ impl<'a> Srt<'a> {
     /// - Subtitles without any text
     /// - Missing final blank line
     /// - Timestamps with a single digit for hours, a period instead of a comma,
-    ///   or fewer than three digits after it
+    ///   or fewer than three digits for milliseconds
     ///
     /// Blank lines end a subtitle only if another subtitle or the end of the
     /// input follows. Otherwise they're kept as part of the text, except that the
@@ -870,12 +870,13 @@ mod tests {
     #[test]
     fn parse_timestamp_variations() {
         for (time, millis) in [
-            ("00:00:01,5", 1_500),
-            ("00:00:01,05", 1_050),
-            ("00:00:01,50", 1_500),
+            ("00:00:01,5", 1_005),
+            ("00:00:01,05", 1_005),
+            ("00:00:01,50", 1_050),
+            ("00:00:01,0", 1_000),
             ("00:00:01.500", 1_500),
             ("0:00:01,500", 1_500),
-            ("9:59:59.9", 35_999_900),
+            ("9:59:59.9", 35_999_009),
             ("99:59:59.999", 359_999_999),
         ] {
             for data in [

@@ -374,12 +374,12 @@ fn parse_valid_time(b: &[u8]) -> Option<(Timestamp, usize)> {
     let minutes = below_60(i + 1)?;
     let seconds = below_60(i + 4)?;
 
-    // this is a decimal fraction, so a single digit stands for tenths of a second
+    // this is a number rather than a decimal fraction, so leading zeros may be missing
     let mut len = i + 8;
-    let mut milliseconds = digit(i + 7)? * 100;
-    for unit in [10, 1] {
+    let mut milliseconds = digit(i + 7)?;
+    while len < i + 10 {
         let Some(n) = digit(len) else { break };
-        milliseconds += n * unit;
+        milliseconds = milliseconds * 10 + n;
         len += 1;
     }
 

@@ -82,6 +82,9 @@ fn samples() {
 
 /// Checks the sample with the most deviations against how its authors read it, which
 /// is explained at <https://dualsubtitles.io/formats/srt>.
+///
+/// The only difference is that they read `00:00:01,5` as one and a half seconds. Here
+/// it's 5 milliseconds after the first second, like in FFmpeg and VLC.
 #[test]
 fn edge_cases() {
     let data = include_str!("samples/edge-cases.srt");
@@ -101,7 +104,7 @@ fn edge_cases() {
         [
             (
                 1,
-                1_500,
+                1_005,
                 3_000,
                 "<font color=\"#ffe36e\">Ticket</font> {\\an8}number?"
             ),

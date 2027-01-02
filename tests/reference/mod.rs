@@ -103,7 +103,7 @@ fn parse_valid_time(s: &str) -> Option<(Timestamp, usize)> {
     let (seconds, rest) = rest.split_once([',', '.'])?;
     // anything after the third digit isn't a part of the timestamp
     let digits = rest.bytes().take(3).take_while(u8::is_ascii_digit).count();
-    let fraction = &rest[..digits];
+    let millis = &rest[..digits];
 
     let number = |s: &str, lengths: std::ops::RangeInclusive<usize>| {
         let valid = lengths.contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
@@ -112,8 +112,7 @@ fn parse_valid_time(s: &str) -> Option<(Timestamp, usize)> {
     let hours = number(hours, 1..=2)?;
     let minutes = number(minutes, 2..=2).filter(|&n| n < 60)?;
     let seconds = number(seconds, 2..=2).filter(|&n| n < 60)?;
-    // it's a decimal fraction, so a single digit stands for tenths of a second
-    let millis = number(fraction, 1..=3)? * [100, 10, 1][digits - 1];
+    let millis = number(millis, 1..=3)?;
 
     let time = Timestamp::from_millis(((hours * 60 + minutes) * 60 + seconds) * 1000 + millis);
     Some((time.unwrap(), s.len() - rest.len() + digits))
